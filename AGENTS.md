@@ -1,0 +1,92 @@
+# AGENTS.md
+
+Instructions for anyone, human or AI agent, who changes code in this repository.
+
+## What gac is
+
+gac (Go Access Control) is an authorization **service** written in Go. It exposes a public API
+over the network and stores its data in PostgreSQL. It is not a library: other applications call
+it, they do not import it.
+
+## Commands
+
+| Command | What it runs | When |
+| --- | --- | --- |
+| `make check` | gofmt check, `go vet`, unit tests | Before every commit. Must pass. |
+| `make service-test` | Service tests against a real PostgreSQL (needs Docker) | Before declaring a change complete. *Not available yet: introduced by the change that adds the service skeleton.* |
+
+A change is complete only when every command above passes.
+
+## Workflow
+
+- Every change starts as an OpenSpec change in `openspec/changes/<name>/` (proposal, design, specs, tasks).
+- Implement only what the change's specs and tasks describe. If a task is unclear, or the specs
+  look wrong or incomplete, stop and report it: never edit the specs to fit the implementation.
+- Mark each task done in `tasks.md` as soon as it is implemented and its tests pass.
+
+## Architecture
+
+gac follows Domain-Driven Design with a hexagonal (ports and adapters) structure.
+
+```
+cmd/gac/                  main: reads config, wires dependencies, starts the server
+internal/<context>/       one package tree per bounded context
+    domain/               entities, value objects, repository interfaces
+    app/                  use cases (application services)
+    infra/postgres/       repository implementations
+    http/                 HTTP handlers: translate requests to use cases and back
+migrations/               versioned SQL migrations
+service-tests/            service tests
+```
+
+- Dependencies point inward only: `http` and `infra` depend on `app` and `domain`; `app` depends
+  on `domain`; `domain` depends on nothing but the standard library. A `domain` package never
+  imports `database/sql`, `net/http` or an `infra` package.
+- Use the domain's ubiquitous language: the same names in specs, code, tests and API.
+- Entities have an identity and expose behaviour (`role.Grant(permission)`), not raw data.
+- Value objects are immutable, compared by value and validated when created.
+- Changes to an aggregate go through its root.
+- Repository interfaces live in `domain`; their implementations live in `infra`.
+
+## Go style
+
+Object-oriented design, expressed in idiomatic Go:
+
+- A "class" is a struct with methods. Keep fields unexported so that state can only change
+  through methods.
+- Every type with invariants has a constructor `NewX(...) (*X, error)` (or `(X, error)` for
+  value objects) that validates them. Code outside the package must not be able to build an
+  invalid value.
+- Interfaces are small and declared by the package that consumes them, not next to the
+  implementation. Accept interfaces, return concrete types.
+- Prefer composition through named fields. Use struct embedding only to deliberately expose the
+  full API of the embedded type, never to emulate inheritance.
+- Do not:
+  - add getters and setters for every field; when a getter is needed, name it `Name()`, not `GetName()`;
+  - create an interface for every struct, or interfaces with an `I` prefix;
+  - create `Base*` types, or names such as `Manager`, `Helper`, `Util`, `Impl`.
+- Return errors, do not panic; wrap them with context (`fmt.Errorf("...: %w", err)`).
+
+## Dependencies
+
+Use only the Go standard library. A third-party module may be added only when the `design.md` of
+the current change introduces it explicitly and explains why the standard library is not enough.
+
+## Database
+
+- PostgreSQL is the only database.
+- The schema changes only through new versioned migrations in `migrations/`. Never edit a
+  migration that has already been merged.
+
+## Testing
+
+The test pyramid has two levels:
+
+- **Unit tests**: next to the code they test (`*_test.go`), fast, with no network and no
+  database. Prefer black-box tests in the `<package>_test` package. The domain is covered here.
+- **Service tests**: in `service-tests/`. They build the gac binary, start it against a real
+  PostgreSQL and exercise it only through its public endpoints. They check the database directly
+  only for effects that the endpoints cannot observe.
+
+Every scenario in a change's specs is covered by at least one test, at the lowest level that can
+verify it. Name the test after the scenario.
