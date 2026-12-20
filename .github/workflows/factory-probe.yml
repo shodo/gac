@@ -47,15 +47,13 @@ jobs:
         run: |
           opencode models opencode || opencode models || echo "(exit $?: could not list models)"
 
-      # Runs in an empty directory with every tool denied: the model can only answer in text.
-      - name: Send one prompt to the model
-        env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-          # Workflow input: passed as data, never interpolated into the script.
-          MODEL: ${{ inputs.model }}
+      # An empty directory with every tool denied: the model can only answer in text.
+      # Prepared and printed in a step without the API key, so the printed config cannot contain it
+      # (the repository is public, and so are its Actions logs).
+      - name: Prepare a sandbox directory
         run: |
-          probe_dir="$(mktemp -d)"
-          cd "$probe_dir"
+          mkdir -p "$RUNNER_TEMP/probe"
+          cd "$RUNNER_TEMP/probe"
           cat > opencode.jsonc <<'JSON'
           {
             "$schema": "https://opencode.ai/config.json",
@@ -71,4 +69,11 @@ jobs:
           echo "::group::effective config"
           opencode debug config || echo "(exit $?: 'debug config' not available in this version)"
           echo "::endgroup::"
-          timeout 180 opencode run --model "$MODEL" "Reply with the single word OK and nothing else."
+
+      - name: Send one prompt to the model
+        working-directory: ${{ runner.temp }}/probe
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          # Workflow input: passed as data, never interpolated into the script.
+          MODEL: ${{ inputs.model }}
+        run: timeout 180 opencode run --model "$MODEL" "Reply with the single word OK and nothing else."
