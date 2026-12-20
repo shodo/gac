@@ -38,7 +38,7 @@ service-test mechanics are in `design.md` (D1–D9).
 
 ## 6. CI and documentation
 
-- [ ] 6.1 Add a `service-test` job to `.github/workflows/CI.yml` (checkout, setup-go from `go.mod`, `make service-test`, timeout 15 minutes) next to `check` (design D8); verify the job passes on the pull request
+- [x] 6.1 Add a `service-test` job to `.github/workflows/CI.yml` (checkout, setup-go from `go.mod`, `make service-test`, timeout 15 minutes) next to `check` (design D8); verify the job passes on the pull request
 - [x] 6.2 Update `AGENTS.md`: remove "Not available yet" from the `make service-test` row and state it builds the gac image and needs Docker with Compose; add `internal/platform/` to the architecture tree as the home of cross-cutting technical code; update the Testing section: service tests build the gac Docker image, run containers from it against PostgreSQL from Docker Compose, and observe them only from outside (HTTP; exit code, logs and signals through the docker CLI); they observe effects through an endpoint built for a business purpose when one exists, read the database directly otherwise, and never add an endpoint only for testing; verify the commands table matches the `Makefile`
 - [x] 6.3 Update `README.md`: environment variables (`GAC_HTTP_PORT`, `GAC_DATABASE_URL`), how to run gac locally against the compose PostgreSQL, how to build the image and run gac with `docker run` on the compose network, the health endpoints, and how to run the service tests; verify the documented commands run as written
 
