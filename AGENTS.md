@@ -13,7 +13,7 @@ it, they do not import it.
 | Command | What it runs | When |
 | --- | --- | --- |
 | `make check` | gofmt check, `go vet`, unit tests | Before every commit. Must pass. |
-| `make service-test` | Service tests against a real PostgreSQL (needs Docker) | Before declaring a change complete. *Not available yet: introduced by the change that adds the service skeleton.* |
+| `make service-test` | Service tests against a real PostgreSQL started with Docker Compose (needs Docker with the Compose plugin) | Before declaring a change complete. |
 
 A change is complete only when every command above passes.
 
@@ -35,6 +35,7 @@ internal/<context>/       one package tree per bounded context
     app/                  use cases (application services)
     infra/postgres/       repository implementations
     http/                 HTTP handlers: translate requests to use cases and back
+internal/platform/        cross-cutting technical code shared by contexts (configuration, PostgreSQL)
 migrations/               versioned SQL migrations
 service-tests/            service tests
 ```

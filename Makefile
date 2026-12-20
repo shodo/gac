@@ -1,4 +1,6 @@
-.PHONY: check fmt vet test
+.PHONY: check fmt vet test service-test
+
+COMPOSE := docker compose -f service-tests/compose.yaml
 
 ## check: run every check the factory agents rely on (formatting, vet, tests)
 check: fmt vet test
@@ -15,3 +17,11 @@ vet:
 
 test:
 	go test ./...
+
+## service-test: run the service tests against PostgreSQL in Docker (needs Docker with Compose)
+service-test:
+	$(COMPOSE) up -d --wait
+	@status=0; \
+	go test -tags servicetest -count=1 ./service-tests/... || status=$$?; \
+	$(COMPOSE) down -v; \
+	exit $$status
