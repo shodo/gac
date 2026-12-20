@@ -44,7 +44,9 @@ env:
   CHANGE: ${{ inputs.change }}
   MODEL: ${{ inputs.model }}
   # Protected paths: the implementer must not change them (except the change's tasks.md).
-  PROTECTED: '^(openspec/|AGENTS\.md$|CLAUDE\.md$|Makefile$|scripts/|\.github/|\.factory/|\.agents/)'
+  # GNUmakefile and makefile take precedence over Makefile, and go.work changes what is built:
+  # all of them could make the checks run something else.
+  PROTECTED: '^(openspec/|AGENTS\.md$|CLAUDE\.md$|(GNUmakefile|makefile|Makefile)$|go\.work(\.sum)?$|scripts/|\.github/|\.factory/|\.agents/)'
 
 jobs:
   implement:
@@ -151,9 +153,9 @@ jobs:
 
       - name: Check protected files
         run: |
-          bad="$(git diff --name-only "$BASE_SHA" HEAD | grep -E "$PROTECTED" \
+          bad="$(git diff --no-renames --name-only "$BASE_SHA" HEAD | grep -E "$PROTECTED" \
             | grep -vxF "openspec/changes/$CHANGE/tasks.md" || true)"
-          migrations="$(git diff --name-only --diff-filter=MDR "$BASE_SHA" HEAD -- migrations/ || true)"
+          migrations="$(git diff --no-renames --name-only --diff-filter=MD "$BASE_SHA" HEAD -- migrations/ || true)"
           if [ -n "$bad$migrations" ]; then
             echo "::error::the implementer changed protected files:"
             printf '%s\n' $bad $migrations
@@ -161,7 +163,8 @@ jobs:
           fi
           echo "no protected file changed"
 
-      # The key must not end up in the commits, which become public once pushed.
+      # The key must not end up in the commits, which become public once pushed. This is only an
+      # early failure: the tests below run agent code, so the push job checks the bundle again.
       - name: Check that the API key is not in the diff
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
@@ -172,11 +175,12 @@ jobs:
           fi
           echo "API key not found in the diff"
 
+      # -f Makefile: never a GNUmakefile or makefile the agent may have added.
       - name: make check
-        run: make check
+        run: make -f Makefile check
 
       - name: make service-test
-        run: make service-test
+        run: make -f Makefile service-test
 
       - name: make check-branch-name
         run: scripts/check-branch-name.sh "$BRANCH" origin/main
@@ -245,15 +249,30 @@ jobs:
             echo "::error::the bundle does not fast-forward $BRANCH (the branch moved, or the history was rewritten)"
             exit 1
           fi
-          bad="$(git diff --name-only "$base" refs/factory/work | grep -E "$PROTECTED" \
+          bad="$(git diff --no-renames --name-only "$base" refs/factory/work | grep -E "$PROTECTED" \
             | grep -vxF "openspec/changes/$CHANGE/tasks.md" || true)"
-          migrations="$(git diff --name-only --diff-filter=MDR "$base" refs/factory/work -- migrations/ || true)"
+          migrations="$(git diff --no-renames --name-only --diff-filter=MD "$base" refs/factory/work -- migrations/ || true)"
           if [ -n "$bad$migrations" ]; then
             echo "::error::the bundle changes protected files:"
             printf '%s\n' $bad $migrations
             exit 1
           fi
           git log --oneline "$base..refs/factory/work"
+          echo "BASE=$base" >> "$GITHUB_ENV"
+
+      # On the exact commits that will be pushed. This step has the key but not the token.
+      - name: Check that the API key is not in the bundle
+        if: env.NOTHING != '1'
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          [ -n "$OPENCODE_API_KEY" ] || exit 0
+          b64="$(printf '%s' "$OPENCODE_API_KEY" | base64 -w0)"
+          if git log -p --all --no-renames "$BASE..refs/factory/work" | grep -qF -e "$OPENCODE_API_KEY" -e "$b64"; then
+            echo "::error::the API key appears in the bundle: nothing is pushed; rotate the key"
+            exit 1
+          fi
+          echo "API key not found in the bundle"
 
       # The only step with a write token. It runs no agent code, and the token goes in an
       # HTTP header for this one command, not in the URL or in .git/config.
