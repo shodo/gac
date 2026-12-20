@@ -177,9 +177,12 @@ jobs:
           # Raw objects (files, binary ones too, and commit messages), not a diff that skips binaries.
           [ -n "$OPENCODE_API_KEY" ] || exit 0
           # Fail closed: if listing or reading the objects fails, the step fails.
-          git rev-list --objects "$BASE_SHA..HEAD" | cut -d' ' -f1 > "$RUNNER_TEMP/objects"
-          git cat-file --batch < "$RUNNER_TEMP/objects" > "$RUNNER_TEMP/contents"
-          if grep -aqF "$OPENCODE_API_KEY" "$RUNNER_TEMP/contents"; then
+          # A fresh directory: the tests ran agent code, which could have planted files or links in
+          # a predictable path.
+          tmp="$(mktemp -d)"
+          git rev-list --objects "$BASE_SHA..HEAD" | cut -d' ' -f1 > "$tmp/objects"
+          git cat-file --batch < "$tmp/objects" > "$tmp/contents"
+          if grep -aqF "$OPENCODE_API_KEY" "$tmp/contents"; then
             echo "::error::the API key appears in the implementer's commits: nothing is pushed; rotate the key"
             exit 1
           fi
@@ -195,13 +198,26 @@ jobs:
       - name: make check-branch-name
         run: scripts/check-branch-name.sh "$BRANCH" origin/main
 
-      - name: Report open tasks
+      # What to do next. Fase 1 has no loop yet: a human reruns the workflow or answers the agent.
+      - name: Report the outcome
         run: |
           open="$(grep -c '^\s*- \[ \]' "openspec/changes/$CHANGE/tasks.md" || true)"
-          echo "open tasks in tasks.md: $open" | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ "$open" != "0" ]; then
-            echo "::warning::the change is not complete: the work done so far is pushed, a human must look at it"
+          status="$(jq -r 'select(.type == "text") | .part.text' "$RUNNER_TEMP/events.jsonl" 2>/dev/null \
+            | grep -Eo '^STATUS: (DONE|BLOCKED)' | tail -n 1 || true)"
+          status="${status#STATUS: }"
+          if [ "$status" = "BLOCKED" ]; then
+            outcome="BLOCKED: the implementer needs an answer. Read the question in its final report above, update the change (design, specs or tasks) on $BRANCH, then run this workflow again."
+            echo "::warning::$outcome"
+          elif [ "$open" != "0" ]; then
+            outcome="INCOMPLETE: $open open tasks and the implementer did not report itself blocked. Run this workflow again: it picks up from the first open task."
+            echo "::warning::$outcome"
+          elif [ "$status" != "DONE" ]; then
+            outcome="UNCLEAR: every task is ticked, but the implementer did not report STATUS: DONE. Read its final report above before going on."
+            echo "::warning::$outcome"
+          else
+            outcome="DONE: every task is ticked and every check passed."
           fi
+          printf '### Outcome\n\n%s\n' "$outcome" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Bundle the new commits
         run: |
@@ -284,9 +300,10 @@ jobs:
           # Raw objects (files, binary ones too, and commit messages), not a diff that skips binaries.
           # Exactly the commits that will be pushed. Fail closed: if listing or reading the objects
           # fails, the step fails.
-          git rev-list --objects "$BASE..refs/factory/work" | cut -d' ' -f1 > "$RUNNER_TEMP/objects"
-          git cat-file --batch < "$RUNNER_TEMP/objects" > "$RUNNER_TEMP/contents"
-          if grep -aqF -e "$OPENCODE_API_KEY" -e "$b64" "$RUNNER_TEMP/contents"; then
+          tmp="$(mktemp -d)"
+          git rev-list --objects "$BASE..refs/factory/work" | cut -d' ' -f1 > "$tmp/objects"
+          git cat-file --batch < "$tmp/objects" > "$tmp/contents"
+          if grep -aqF -e "$OPENCODE_API_KEY" -e "$b64" "$tmp/contents"; then
             echo "::error::the API key appears in the bundle: nothing is pushed; rotate the key"
             exit 1
           fi
