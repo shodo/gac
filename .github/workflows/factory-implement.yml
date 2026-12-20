@@ -46,7 +46,7 @@ env:
   # Protected paths: the implementer must not change them (except the change's tasks.md).
   # GNUmakefile and makefile take precedence over Makefile, and go.work changes what is built:
   # all of them could make the checks run something else.
-  PROTECTED: '^(openspec/|AGENTS\.md$|CLAUDE\.md$|(GNUmakefile|makefile|Makefile)$|go\.work(\.sum)?$|scripts/|\.github/|\.factory/|\.agents/)'
+  PROTECTED: '^(openspec/|AGENTS\.md$|CLAUDE\.md$|(GNUmakefile|makefile|Makefile)$|go\.work(\.sum)?$|(^|.*/)\.gitattributes$|scripts/|\.github/|\.factory/|\.agents/)'
 
 jobs:
   implement:
@@ -169,7 +169,9 @@ jobs:
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
         run: |
-          if [ -n "$OPENCODE_API_KEY" ] && git diff "$BASE_SHA" HEAD | grep -qF "$OPENCODE_API_KEY"; then
+          # Raw objects (files, binary ones too, and commit messages), not a diff that skips binaries.
+          if [ -n "$OPENCODE_API_KEY" ] && git rev-list --objects "$BASE_SHA..HEAD" | cut -d' ' -f1 \
+              | git cat-file --batch | grep -aqF "$OPENCODE_API_KEY"; then
             echo "::error::the API key appears in the implementer's commits: nothing is pushed; rotate the key"
             exit 1
           fi
@@ -267,8 +269,13 @@ jobs:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
         run: |
           [ -n "$OPENCODE_API_KEY" ] || exit 0
+          # This catches an accidental leak, not a determined agent (which could encode the key any
+          # way it likes, or send it over the network while the tests run): the real protections
+          # are the spend cap and rotating the key.
           b64="$(printf '%s' "$OPENCODE_API_KEY" | base64 -w0)"
-          if git log -p --all --no-renames "$BASE..refs/factory/work" | grep -qF -e "$OPENCODE_API_KEY" -e "$b64"; then
+          # Raw objects (files, binary ones too, and commit messages), not a diff that skips binaries.
+          if git rev-list --objects "$BASE..refs/factory/work" | cut -d' ' -f1 \
+              | git cat-file --batch | grep -aqF -e "$OPENCODE_API_KEY" -e "$b64"; then
             echo "::error::the API key appears in the bundle: nothing is pushed; rotate the key"
             exit 1
           fi
