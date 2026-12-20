@@ -1,0 +1,79 @@
+# Fase 1 probe: learn how OpenCode behaves on a GitHub-hosted runner before the factory
+# workflows rely on it. It installs a pinned OpenCode, prints its CLI help, lists the models
+# OpenCode Zen offers and sends one trivial prompt to the chosen model.
+#
+# Manual only. It does not check out the repository: the agent has nothing to read or change.
+name: Factory probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: OpenCode model id (provider/model)
+        required: true
+        default: opencode/deepseek-v4.1-flash-free
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: factory-probe
+  cancel-in-progress: false
+
+env:
+  OPENCODE_VERSION: 2.6.6
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install OpenCode
+        run: npm install --global "@opencode/cli@${OPENCODE_VERSION}"
+
+      # Each command may not exist in this version: report it and go on, so one run shows everything.
+      - name: Inspect the CLI
+        run: |
+          for cmd in "--version" "--help" "run --help" "auth --help" "models --help" "debug paths"; do
+            echo "::group::opencode $cmd"
+            opencode $cmd || echo "(exit $?: not available in this version)"
+            echo "::endgroup::"
+          done
+
+      - name: List the models of OpenCode Zen
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          opencode models opencode || opencode models || echo "(exit $?: could not list models)"
+
+      # An empty directory with every tool denied: the model can only answer in text.
+      # Prepared and printed in a step without the API key, so the printed config cannot contain it
+      # (the repository is public, and so are its Actions logs).
+      - name: Prepare a sandbox directory
+        run: |
+          mkdir -p "$RUNNER_TEMP/probe"
+          cd "$RUNNER_TEMP/probe"
+          cat > opencode.jsonc <<'JSON'
+          {
+            "$schema": "https://opencode.ai/config.json",
+            "permissions": [
+              { "action": "edit", "resource": "*", "effect": "deny" },
+              { "action": "shell", "resource": "*", "effect": "deny" },
+              { "action": "webfetch", "resource": "*", "effect": "deny" }
+            ]
+          }
+          JSON
+          # The docs mix the V1 (`permission`) and V2 (`permissions`) schemas: show the effective
+          # config so the log proves whether the denials above were applied.
+          echo "::group::effective config"
+          opencode debug config || echo "(exit $?: 'debug config' not available in this version)"
+          echo "::endgroup::"
+
+      - name: Send one prompt to the model
+        working-directory: ${{ runner.temp }}/probe
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          # Workflow input: passed as data, never interpolated into the script.
+          MODEL: ${{ inputs.model }}
+        run: timeout 180 opencode run --model "$MODEL" "Reply with the single word OK and nothing else."
