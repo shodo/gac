@@ -1,0 +1,49 @@
+# Tasks
+
+Test names follow the spec scenarios (AGENTS.md, "Testing"). Package layout, dependencies and
+service-test mechanics are in `design.md` (D1–D9).
+
+## 1. Project setup
+
+- [ ] 1.1 Create `migrations/migrations.go` exposing `var FS embed.FS` over `*.sql` (standard library only), and `migrations/00001_baseline.sql` (no-op `SELECT 1;` with goose Up/Down annotations) (design D2); verify with a unit test in `migrations` that `FS` contains `00001_baseline.sql`
+- [ ] 1.2 Delete the root library package (`gac.go`, `gac_test.go`) (design D9); verify `make check` passes and `go test ./...` still runs the `migrations` test (no "matched no packages" warning)
+
+## 2. Configuration
+
+- [ ] 2.1 Implement `internal/platform/config`: `Config` value object with `HTTPPort()` and `DatabaseURL()`, built by `Load(lookup func(string) (string, bool)) (Config, error)`; default port `8080`; errors name the offending variable; no method prints the URL (design D4)
+- [ ] 2.2 Unit-test `config.Load` in `config_test` for scenarios "Port from the environment", "Default port", "Non-numeric port", "Port out of range" and "Missing database URL" (unset and empty); verify `go test ./internal/platform/config/...` passes
+
+## 3. Health use case and endpoints
+
+- [ ] 3.1 Implement `internal/health/app.Readiness` with a consumer-declared `Pinger` interface and a 2-second check timeout, returning a report of the database state (design D3, D6)
+- [ ] 3.2 Implement `internal/health/http` handlers registered on an `http.ServeMux` as `GET /health/live` and `GET /health/ready`, with the fixed JSON bodies and status codes of `specs/health-check/spec.md`; errors are logged, never written to the response (design D6)
+- [ ] 3.3 Unit-test with a fake pinger and `httptest`: "Liveness reports ok", "Readiness reports ok when the database is up", "Readiness reports unavailable when the database is down", "Readiness reports unavailable when the database is too slow" (pinger blocks until its context ends; assert answer within 3s), "POST to a health endpoint is rejected" (status `405`, `Allow: GET, HEAD`); verify `go test ./internal/health/...` passes
+
+## 4. Runnable binary and service-test harness
+
+- [ ] 4.1 Implement `internal/platform/postgres.Open(ctx, url)`: parse with `pgxpool.ParseConfig`, create the pool, `Ping` within 10 seconds, close the pool on failure; errors never include the connection string; add `github.com/jackc/pgx/v5` with `go get` in this task, as the first code that imports it (design D1, D4, D5); verify with a unit test that a malformed URL returns an error not containing its password, and that `go mod tidy` leaves `go.mod`/`go.sum` unchanged
+- [ ] 4.2 Implement `internal/platform/postgres.Migrate(ctx, pool)`: goose `Provider` over `migrations.FS`, dialect postgres, `*sql.DB` from `stdlib.OpenDBFromPool`, `lock.NewPostgresSessionLocker()`; add `github.com/pressly/goose/v3` with `go get` in this task (`pgx/v5/stdlib` is already part of the pgx module) (design D2); verify `go build ./...` and `go vet ./...` pass and `go mod tidy` leaves `go.mod`/`go.sum` unchanged (behaviour is covered by the service tests in group 5)
+- [ ] 4.3 Implement `cmd/gac`: `main` calls `run(ctx, getenv, stderr) int` following the sequence of design D5 (config → Open → Migrate → listen → serve → graceful shutdown on `SIGINT`/`SIGTERM`, 10s shutdown timeout, `ReadHeaderTimeout` 5s, slog JSON on stderr); wrap database URL errors as `GAC_DATABASE_URL: ...`; unit-test `run` for "Missing database URL" and "Non-numeric port" (non-zero code, stderr names the variable)
+- [ ] 4.4 Add `service-tests/compose.yaml` (`postgres:18-alpine`, host port `55432`, `tmpfs` data, `pg_isready` healthcheck) and the `service-test` target in `Makefile` (up `--wait`, `go test -tags servicetest -count=1 ./service-tests/...`, always `down -v`, keep the test exit status) (design D7); verify `make service-test` brings PostgreSQL up and tears it down even when a test fails
+- [ ] 4.5 Add the harness in `service-tests/` (package `servicetests`, build tag `servicetest`): `TestMain` builds `./cmd/gac` once; helpers create a per-test database from `GAC_SERVICE_TEST_DATABASE_URL` (default `postgres://gac:gac@localhost:55432/gac?sslmode=disable`), start the binary on a free port with given env, wait for `/health/live`, capture stdout/stderr, stop it with `SIGTERM` at cleanup, and drop the database (design D7); verify `make check` does not compile or run these tests
+- [ ] 4.6 Add service tests for `health-check`: "Liveness reports ok", "Readiness reports ok when the database is up", "Liveness does not depend on the database" and "Readiness reports unavailable when the database is down" (drop the test database `WITH (FORCE)` while gac runs); verify `make service-test` passes
+
+## 5. Runtime service tests
+
+- [ ] 5.1 Service tests for configuration: "Port from the environment" (`GAC_HTTP_PORT` set to a free port), "Missing database URL", "Malformed database URL", "Non-numeric port", "Port out of range" (exit code non-zero, stderr names the variable, nothing listening); verify `make service-test` passes
+- [ ] 5.2 Service tests for startup: "Database unreachable at startup" (exit within 15s, never accepts connections) and "Password is not printed" (unreachable host, password `s3cret` absent from stdout and stderr); verify `make service-test` passes
+- [ ] 5.3 Service tests for migrations: "Fresh database is migrated", "Restart does not reapply migrations" and "Two instances start together", checking `goose_db_version` directly for each version recorded exactly once; "Migration history is corrupt" (pre-create `goose_db_version` with an incompatible structure, expect non-zero exit and no listener); verify `make service-test` passes
+- [ ] 5.4 Service test "Shutdown on SIGTERM": exit status `0` within 10 seconds and connections refused afterwards; verify `make service-test` passes
+- [ ] 5.5 Check that the "Default port" scenario is covered by the unit tests of 2.2 and the wiring of 4.3 (a service test on fixed port `8080` would clash on shared machines); record the mapping in the test file comment
+
+## 6. CI and documentation
+
+- [ ] 6.1 Add a `service-test` job to `.github/workflows/CI.yml` (checkout, setup-go from `go.mod`, `make service-test`, timeout 15 minutes) next to `check` (design D8); verify the job passes on the pull request
+- [ ] 6.2 Update `AGENTS.md`: remove "Not available yet" from the `make service-test` row and state it needs Docker with Compose; add `internal/platform/` to the architecture tree as the home of cross-cutting technical code; verify the commands table matches the `Makefile`
+- [ ] 6.3 Update `README.md`: environment variables (`GAC_HTTP_PORT`, `GAC_DATABASE_URL`), how to run gac locally against the compose PostgreSQL, the health endpoints, and how to run the service tests; verify the documented commands run as written
+
+## 7. Final verification
+
+- [ ] 7.1 Run `make check` and `make service-test` locally; both pass
+- [ ] 7.2 Run `openspec validate add-service-skeleton --strict`; it passes
+- [ ] 7.3 Check that every scenario in `specs/health-check/spec.md` and `specs/service-runtime/spec.md` has a test named after it
