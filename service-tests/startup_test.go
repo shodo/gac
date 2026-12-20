@@ -3,39 +3,32 @@
 package servicetests
 
 import (
-	"fmt"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-// unreachableURL points to a local port where no PostgreSQL listens.
-func unreachableURL(t *testing.T, password string) string {
-	return fmt.Sprintf("postgres://gac:%s@127.0.0.1:%d/gac?sslmode=disable", password, freePort(t))
+// unreachableURL points to the compose PostgreSQL host on a port where nothing listens.
+func unreachableURL(password string) string {
+	return "postgres://gac:" + password + "@postgres:1/gac?sslmode=disable"
 }
 
 func TestDatabaseUnreachableAtStartup(t *testing.T) {
 	t.Parallel()
-	gac := startGac(t, map[string]string{
-		"GAC_HTTP_PORT":    strconv.Itoa(freePort(t)),
-		"GAC_DATABASE_URL": unreachableURL(t, "gac"),
-	})
-	if code := gac.assertNeverListensUntilExit(t, 15*time.Second); code == 0 {
+	gac := startGac(t, env{"GAC_DATABASE_URL": unreachableURL("gac")}, 8080)
+	if code := gac.assertNoHTTPUntilExit(t, 15*time.Second); code == 0 {
 		t.Errorf("gac exited 0, want non-zero")
 	}
 }
 
 func TestPasswordIsNotPrinted(t *testing.T) {
 	t.Parallel()
-	gac := startGac(t, map[string]string{
-		"GAC_HTTP_PORT":    strconv.Itoa(freePort(t)),
-		"GAC_DATABASE_URL": unreachableURL(t, "s3cret"),
-	})
+	gac := startGac(t, env{"GAC_DATABASE_URL": unreachableURL("s3cret")}, 8080)
 	if code := gac.waitExit(t, 15*time.Second); code == 0 {
 		t.Fatalf("gac exited 0, want non-zero")
 	}
-	for name, out := range map[string]string{"stdout": gac.stdout.String(), "stderr": gac.stderr.String()} {
+	stdout, stderr := gac.logs(t)
+	for name, out := range map[string]string{"stdout": stdout, "stderr": stderr} {
 		if strings.Contains(out, "s3cret") {
 			t.Errorf("%s contains the password:\n%s", name, out)
 		}

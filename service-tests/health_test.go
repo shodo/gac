@@ -14,9 +14,9 @@ const (
 	readyUnavailable = `{"status":"unavailable","checks":{"database":"unavailable"}}`
 )
 
-func assertResponse(t *testing.T, p *gacProcess, path string, wantStatus int, wantBody string) {
+func assertResponse(t *testing.T, c *gacContainer, path string, wantStatus int, wantBody string) {
 	t.Helper()
-	status, body := p.get(t, path)
+	status, body := c.get(t, path)
 	if status != wantStatus || body != wantBody {
 		t.Errorf("GET %s = %d %s, want %d %s", path, status, body, wantStatus, wantBody)
 	}

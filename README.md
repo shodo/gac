@@ -46,6 +46,16 @@ docker compose -f service-tests/compose.yaml up -d --wait
 GAC_DATABASE_URL='postgres://gac:gac@localhost:55432/gac?sslmode=disable' go run ./cmd/gac
 ```
 
+To run gac as a container instead, build the image and attach it to the Compose network, where
+PostgreSQL is reachable as `postgres`:
+
+```sh
+make image
+docker run --rm --network gac-service-tests -p 8080:8080 \
+  -e GAC_DATABASE_URL='postgres://gac:gac@postgres:5432/gac?sslmode=disable' \
+  gac:service-test
+```
+
 Stop PostgreSQL, and delete its data, with:
 
 ```sh
@@ -61,16 +71,20 @@ docker compose -f service-tests/compose.yaml down -v
 
 ### Service tests
 
-The service tests build gac, start it against a PostgreSQL run by Docker Compose and call its
-endpoints. They need Docker with the Compose plugin:
+The service tests build the gac Docker image and test it from outside: each test starts its own
+gac containers against a PostgreSQL run by Docker Compose, calls their endpoints, and checks exit
+code, logs and signal handling through the docker CLI. They need Docker with the Compose plugin:
 
 ```sh
 make service-test
 ```
 
-The target starts PostgreSQL on port `55432`, runs the tests and removes the container. To use
-another PostgreSQL, set `GAC_SERVICE_TEST_DATABASE_URL` to the URL of a role allowed to create
-databases and run `go test -tags servicetest -count=1 ./service-tests/...`.
+The target builds the image `gac:service-test`, starts PostgreSQL (host port `55432`, network
+`gac-service-tests`), runs the tests and removes every container it started. To run the tests by
+hand against an image and a PostgreSQL that are already up, use
+`go test -tags servicetest -count=1 ./service-tests/...`; `GAC_SERVICE_TEST_IMAGE` and
+`GAC_SERVICE_TEST_DATABASE_URL` override the image and the admin URL of PostgreSQL as seen from the
+host.
 
 Conventions for code, architecture and tests are in [AGENTS.md](AGENTS.md).
 

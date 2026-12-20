@@ -1,5 +1,7 @@
 # PostgreSQL for the service tests and for running gac locally.
-# The tests build and start the gac binary themselves (see harness_test.go).
+# The service tests start their own gac containers from the image, attached to the network below
+# (see harness_test.go); gac reaches PostgreSQL there as postgres:5432. Port 55432 on the host is
+# used only by the tests to create and drop databases.
 name: gac-service-tests
 
 services:
@@ -18,3 +20,7 @@ services:
       interval: 1s
       timeout: 3s
       retries: 30
+
+networks:
+  default:
+    name: gac-service-tests

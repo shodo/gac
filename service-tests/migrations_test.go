@@ -32,8 +32,8 @@ func shippedVersions(t *testing.T) []int {
 	return versions
 }
 
-// assertEachMigrationAppliedOnce checks the migration history directly: whether a migration was
-// applied once is not observable through the endpoints.
+// assertEachMigrationAppliedOnce reads the migration history directly: no business endpoint
+// exposes it.
 func assertEachMigrationAppliedOnce(t *testing.T, db database) {
 	t.Helper()
 	for _, v := range shippedVersions(t) {
@@ -56,7 +56,7 @@ func TestRestartDoesNotReapplyMigrations(t *testing.T) {
 	t.Parallel()
 	db := newDatabase(t)
 	first := startReadyGac(t, db)
-	first.signal(t, sigterm)
+	first.stop(t)
 	if code := first.waitExit(t, 10*time.Second); code != 0 {
 		t.Fatalf("first gac exited %d, want 0", code)
 	}
@@ -69,23 +69,28 @@ func TestRestartDoesNotReapplyMigrations(t *testing.T) {
 func TestTwoInstancesStartTogether(t *testing.T) {
 	t.Parallel()
 	db := newDatabase(t)
-	instances := make([]*gacProcess, 2)
+	// Start both containers concurrently, so that their startups and migrations overlap.
+	instances := make([]*gacContainer, 2)
+	errs := make([]error, 2)
 	var wg sync.WaitGroup
 	for i := range instances {
-		instances[i] = startGac(t, map[string]string{
-			"GAC_HTTP_PORT":    strconv.Itoa(freePort(t)),
-			"GAC_DATABASE_URL": db.url,
-		})
-	}
-	for _, gac := range instances {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			gac.waitLive(t)
+			instances[i], errs[i] = runGac(env{"GAC_DATABASE_URL": db.containerURL}, 8080)
 		}()
 	}
 	wg.Wait()
+	for i, gac := range instances {
+		if gac != nil {
+			cleanupGac(t, gac)
+		}
+		if errs[i] != nil {
+			t.Fatal(errs[i])
+		}
+	}
 	for _, gac := range instances {
+		gac.waitLive(t)
 		assertResponse(t, gac, "/health/ready", http.StatusOK, readyOK)
 	}
 	assertEachMigrationAppliedOnce(t, db)
@@ -95,11 +100,8 @@ func TestMigrationHistoryIsCorrupt(t *testing.T) {
 	t.Parallel()
 	db := newDatabase(t)
 	execSQL(t, db, "CREATE TABLE goose_db_version (unexpected text)")
-	gac := startGac(t, map[string]string{
-		"GAC_HTTP_PORT":    strconv.Itoa(freePort(t)),
-		"GAC_DATABASE_URL": db.url,
-	})
-	if code := gac.assertNeverListensUntilExit(t, 15*time.Second); code == 0 {
+	gac := startGac(t, env{"GAC_DATABASE_URL": db.containerURL}, 8080)
+	if code := gac.assertNoHTTPUntilExit(t, 15*time.Second); code == 0 {
 		t.Errorf("gac exited 0, want non-zero")
 	}
 }

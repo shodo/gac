@@ -1,7 +1,8 @@
 //go:build servicetest
 
-// Package servicetests exercises the gac binary through its public endpoints, against a real
-// PostgreSQL started by compose.yaml. Run them with `make service-test`.
+// Package servicetests exercises gac from outside, as a Docker image: each test starts its own gac
+// containers against the PostgreSQL run by compose.yaml, talks to them over HTTP, and reads their
+// exit code, logs and signal handling through the docker CLI. Run them with `make service-test`.
 package servicetests
 
 import (
@@ -11,46 +12,58 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
-	"sync"
-	"syscall"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
-const defaultAdminURL = "postgres://gac:gac@localhost:55432/gac?sslmode=disable"
+const (
+	defaultImage    = "gac:service-test"
+	defaultAdminURL = "postgres://gac:gac@localhost:55432/gac?sslmode=disable"
 
-// gacBinary is the path of the gac binary built once by TestMain.
-var gacBinary string
+	// network is the compose network gac containers join; PostgreSQL is "postgres" on it.
+	network = "gac-service-tests"
+	// postgresInNetwork is how gac containers reach PostgreSQL.
+	postgresInNetwork = "postgres:5432"
+	// testLabel marks the containers started by the tests, so leftovers can be removed.
+	testLabel = "gac-service-test=true"
+)
+
+// image is the gac image under test.
+var image string
 
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "gac-service-tests-")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "creating build directory:", err)
+	image = os.Getenv("GAC_SERVICE_TEST_IMAGE")
+	if image == "" {
+		image = defaultImage
+	}
+	if out, err := exec.Command("docker", "image", "inspect", "--format", "{{.Id}}", image).CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "image %s not found (%v: %s); run the service tests with `make service-test`, which builds it\n",
+			image, err, strings.TrimSpace(string(out)))
 		os.Exit(1)
 	}
-	gacBinary = filepath.Join(dir, "gac")
-	build := exec.Command("go", "build", "-o", gacBinary, "github.com/shodo/gac/cmd/gac")
-	build.Stdout, build.Stderr = os.Stdout, os.Stderr
-	if err := build.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "building gac:", err)
-		os.RemoveAll(dir)
-		os.Exit(1)
-	}
-	code := m.Run()
-	os.RemoveAll(dir)
-	os.Exit(code)
+	os.Exit(m.Run())
 }
 
-// adminURL is the connection string of a PostgreSQL role allowed to create databases.
+// docker runs the docker CLI and returns its trimmed stdout.
+func docker(ctx context.Context, args ...string) (string, error) {
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("docker %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+// adminURL is the connection string, from the test process, of a role allowed to create databases.
 func adminURL() string {
 	if u := os.Getenv("GAC_SERVICE_TEST_DATABASE_URL"); u != "" {
 		return u
@@ -61,7 +74,10 @@ func adminURL() string {
 // database is a PostgreSQL database dedicated to one test.
 type database struct {
 	name string
-	url  string
+	// url reaches the database from the test process.
+	url string
+	// containerURL reaches the database from a gac container on the compose network.
+	containerURL string
 }
 
 // newDatabase creates an empty database and drops it when the test ends.
@@ -80,7 +96,9 @@ func newDatabase(t *testing.T) database {
 		t.Fatalf("parsing admin URL: %v", err)
 	}
 	u.Path = "/" + name
-	return database{name: name, url: u.String()}
+	local := u.String()
+	u.Host = postgresInNetwork
+	return database{name: name, url: local, containerURL: u.String()}
 }
 
 // dropDatabase drops a database, terminating the connections open on it.
@@ -103,7 +121,8 @@ func adminExec(t *testing.T, sql string) {
 	}
 }
 
-// query runs sql on db and returns the single integer it selects.
+// queryInt runs sql on db and returns the single integer it selects. Use it only for effects that
+// no business endpoint exposes.
 func queryInt(t *testing.T, db database, sql string, args ...any) int {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -120,7 +139,7 @@ func queryInt(t *testing.T, db database, sql string, args ...any) int {
 	return n
 }
 
-// execSQL runs sql on db.
+// execSQL runs sql on db, to set up state before gac starts.
 func execSQL(t *testing.T, db database, sql string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -135,140 +154,220 @@ func execSQL(t *testing.T, db database, sql string) {
 	}
 }
 
-// freePort returns a TCP port that nothing listens on at the time of the call.
-func freePort(t *testing.T) int {
+// gacContainer is a gac container started from the image under test.
+type gacContainer struct {
+	id string
+	// containerPort is the port gac is expected to listen on inside the container.
+	containerPort int
+	// exited is closed when the container stops; exitCode is set before.
+	exited   chan struct{}
+	exitCode int
+	waitErr  error
+}
+
+// env is the environment of a gac container. A key with an empty value is passed as set but
+// empty; a missing key is not passed at all.
+type env map[string]string
+
+// startGac starts a gac container with exactly the given environment, publishing containerPort on
+// a random loopback port, without waiting for gac to be ready. The container is removed when the
+// test ends; if the test failed, its logs are reported first.
+func startGac(t *testing.T, vars env, containerPort int) *gacContainer {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	c, err := runGac(vars, containerPort)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	cleanupGac(t, c)
+	return c
 }
 
-// syncBuffer is a bytes.Buffer safe for the concurrent writes of a running process.
-type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+// runGac starts a gac container. It does not touch t, so it can run in any goroutine; the caller
+// must pass the container to cleanupGac.
+func runGac(vars env, containerPort int) (*gacContainer, error) {
+	args := []string{
+		"run", "-d",
+		"--network", network,
+		"--label", testLabel,
+		"-p", fmt.Sprintf("127.0.0.1::%d", containerPort),
+	}
+	for k, v := range vars {
+		args = append(args, "-e", k+"="+v)
+	}
+	args = append(args, image)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	id, err := docker(ctx, args...)
+	if err != nil {
+		return nil, fmt.Errorf("starting gac: %w", err)
+	}
+	c := &gacContainer{id: id, containerPort: containerPort, exited: make(chan struct{})}
+	go c.wait()
+	return c, nil
 }
 
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-// gacProcess is a running gac binary.
-type gacProcess struct {
-	cmd    *exec.Cmd
-	port   int
-	stdout syncBuffer
-	stderr syncBuffer
-	done   chan struct{}
-	err    error // set when done is closed
-}
-
-// startGac starts gac with exactly the given environment, without waiting for it to be ready.
-// The process is killed when the test ends if it is still running.
-func startGac(t *testing.T, env map[string]string) *gacProcess {
+// cleanupGac removes the container when the test ends, reporting its logs if the test failed.
+func cleanupGac(t *testing.T, c *gacContainer) {
 	t.Helper()
-	p := &gacProcess{done: make(chan struct{})}
-	if port, err := strconv.Atoi(env["GAC_HTTP_PORT"]); err == nil {
-		p.port = port
-	}
-	p.cmd = exec.Command(gacBinary)
-	for k, v := range env {
-		p.cmd.Env = append(p.cmd.Env, k+"="+v)
-	}
-	p.cmd.Stdout, p.cmd.Stderr = &p.stdout, &p.stderr
-	if err := p.cmd.Start(); err != nil {
-		t.Fatalf("starting gac: %v", err)
-	}
-	go func() {
-		p.err = p.cmd.Wait()
-		close(p.done)
-	}()
 	t.Cleanup(func() {
-		select {
-		case <-p.done:
-		default:
-			_ = p.cmd.Process.Kill()
-			<-p.done
-		}
 		if t.Failed() {
-			t.Logf("gac stderr:\n%s", p.stderr.String())
+			stdout, stderr := c.logs(t)
+			t.Logf("gac container %.12s stdout:\n%s\nstderr:\n%s", c.id, stdout, stderr)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if _, err := docker(ctx, "rm", "-f", c.id); err != nil {
+			t.Logf("removing gac container: %v", err)
 		}
 	})
-	return p
 }
 
-// startReadyGac starts gac on a free port against db and waits until /health/live answers.
-func startReadyGac(t *testing.T, db database) *gacProcess {
+// wait records the container's exit code once it stops.
+func (c *gacContainer) wait() {
+	defer close(c.exited)
+	out, err := docker(context.Background(), "wait", c.id)
+	if err != nil {
+		c.waitErr = err
+		c.exitCode = -1
+		return
+	}
+	c.exitCode, c.waitErr = strconv.Atoi(out)
+}
+
+// startReadyGac starts gac against db on the default container port and waits until
+// /health/live answers.
+func startReadyGac(t *testing.T, db database) *gacContainer {
 	t.Helper()
-	p := startGac(t, map[string]string{
-		"GAC_HTTP_PORT":    strconv.Itoa(freePort(t)),
-		"GAC_DATABASE_URL": db.url,
-	})
-	p.waitLive(t)
-	return p
+	c := startGac(t, env{"GAC_DATABASE_URL": db.containerURL}, 8080)
+	c.waitLive(t)
+	return c
+}
+
+// hostPort returns the loopback port the container's port is published on. It fails while the
+// container is not running, when Docker has no mapping for it.
+func (c *gacContainer) hostPort() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := docker(ctx, "port", c.id, fmt.Sprintf("%d/tcp", c.containerPort))
+	if err != nil {
+		return "", err
+	}
+	first, _, _ := strings.Cut(out, "\n")
+	i := strings.LastIndex(first, ":")
+	if i < 0 {
+		return "", fmt.Errorf("unexpected docker port output %q", out)
+	}
+	return first[i+1:], nil
+}
+
+// running tells whether the container has not exited yet.
+func (c *gacContainer) running() bool {
+	select {
+	case <-c.exited:
+		return false
+	default:
+		return true
+	}
 }
 
 // waitLive waits up to 20 seconds for /health/live to answer 200.
-func (p *gacProcess) waitLive(t *testing.T) {
+func (c *gacContainer) waitLive(t *testing.T) {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
-		select {
-		case <-p.done:
-			t.Fatalf("gac exited before becoming live: %v\nstderr:\n%s", p.err, p.stderr.String())
-		default:
+		if !c.running() {
+			_, stderr := c.logs(t)
+			t.Fatalf("gac exited with code %d before becoming live\nstderr:\n%s", c.exitCode, stderr)
 		}
-		if status, _, err := p.tryGet("/health/live"); err == nil && status == http.StatusOK {
+		if status, _, err := c.tryGet("/health/live"); err == nil && status == http.StatusOK {
 			return
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
-	t.Fatalf("gac did not become live within 20s\nstderr:\n%s", p.stderr.String())
+	t.Fatalf("gac did not become live within 20s")
 }
 
-// waitExit waits up to timeout for gac to exit and returns its exit code.
-func (p *gacProcess) waitExit(t *testing.T, timeout time.Duration) int {
+// waitExit waits up to timeout for the container to exit and returns its exit code.
+func (c *gacContainer) waitExit(t *testing.T, timeout time.Duration) int {
 	t.Helper()
 	select {
-	case <-p.done:
-		return p.cmd.ProcessState.ExitCode()
+	case <-c.exited:
+		if c.waitErr != nil {
+			t.Fatalf("waiting for gac: %v", c.waitErr)
+		}
+		return c.exitCode
 	case <-time.After(timeout):
 		t.Fatalf("gac did not exit within %v", timeout)
 		return -1
 	}
 }
 
-// signal sends sig to gac.
-func (p *gacProcess) signal(t *testing.T, sig syscall.Signal) {
+// assertNoHTTPUntilExit polls the published port until the container exits, failing if gac ever
+// answers an HTTP request, and returns the exit code. It checks HTTP rather than TCP because
+// Docker's port proxy accepts connections even when nothing listens in the container.
+func (c *gacContainer) assertNoHTTPUntilExit(t *testing.T, timeout time.Duration) int {
 	t.Helper()
-	if err := p.cmd.Process.Signal(sig); err != nil {
-		t.Fatalf("sending %v: %v", sig, err)
+	deadline := time.After(timeout)
+	for c.running() {
+		select {
+		case <-deadline:
+			t.Fatalf("gac did not exit within %v", timeout)
+		default:
+		}
+		if status, _, err := c.tryGet("/health/live"); err == nil {
+			t.Fatalf("gac answered HTTP %d although its startup must fail", status)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
+	if c.waitErr != nil {
+		t.Fatalf("waiting for gac: %v", c.waitErr)
+	}
+	return c.exitCode
+}
+
+// stop sends SIGTERM through `docker stop` (SIGKILL after 15s) and returns how long it took.
+func (c *gacContainer) stop(t *testing.T) time.Duration {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	start := time.Now()
+	if _, err := docker(ctx, "stop", "--time", "15", c.id); err != nil {
+		t.Fatalf("stopping gac: %v", err)
+	}
+	return time.Since(start)
+}
+
+// logs returns what gac wrote to stdout and stderr.
+func (c *gacContainer) logs(t *testing.T) (stdout, stderr string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var out, errOut bytes.Buffer
+	cmd := exec.CommandContext(ctx, "docker", "logs", c.id)
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Run(); err != nil {
+		t.Errorf("docker logs: %v", err)
+	}
+	return out.String(), errOut.String()
 }
 
 // get sends GET path to gac and returns status and body.
-func (p *gacProcess) get(t *testing.T, path string) (int, string) {
+func (c *gacContainer) get(t *testing.T, path string) (int, string) {
 	t.Helper()
-	status, body, err := p.tryGet(path)
+	status, body, err := c.tryGet(path)
 	if err != nil {
 		t.Fatalf("GET %s: %v", path, err)
 	}
 	return status, body
 }
 
-func (p *gacProcess) tryGet(path string) (int, string, error) {
-	return getURL(fmt.Sprintf("http://127.0.0.1:%d%s", p.port, path))
+func (c *gacContainer) tryGet(path string) (int, string, error) {
+	port, err := c.hostPort()
+	if err != nil {
+		return 0, "", err
+	}
+	return getURL("http://127.0.0.1:" + port + path)
 }
 
 func getURL(u string) (int, string, error) {
@@ -279,35 +378,8 @@ func getURL(u string) (int, string, error) {
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, string(body), err
-}
-
-// accepting tells whether something accepts TCP connections on port.
-func accepting(port int) bool {
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 200*time.Millisecond)
 	if err != nil {
-		return false
+		return 0, "", err
 	}
-	conn.Close()
-	return true
-}
-
-// assertNeverListensUntilExit polls port until gac exits, failing if it ever accepts a
-// connection, and returns the exit code.
-func (p *gacProcess) assertNeverListensUntilExit(t *testing.T, timeout time.Duration) int {
-	t.Helper()
-	deadline := time.After(timeout)
-	for {
-		select {
-		case <-p.done:
-			return p.cmd.ProcessState.ExitCode()
-		case <-deadline:
-			t.Fatalf("gac did not exit within %v", timeout)
-		default:
-		}
-		if p.port != 0 && accepting(p.port) {
-			t.Fatalf("gac accepted connections on port %d", p.port)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	return resp.StatusCode, string(body), nil
 }

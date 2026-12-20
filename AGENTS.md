@@ -13,7 +13,7 @@ it, they do not import it.
 | Command | What it runs | When |
 | --- | --- | --- |
 | `make check` | gofmt check, `go vet`, unit tests | Before every commit. Must pass. |
-| `make service-test` | Service tests against a real PostgreSQL started with Docker Compose (needs Docker with the Compose plugin) | Before declaring a change complete. |
+| `make service-test` | Builds the gac Docker image, then runs the service tests against it and a real PostgreSQL started with Docker Compose (needs Docker with the Compose plugin) | Before declaring a change complete. |
 
 A change is complete only when every command above passes.
 
@@ -85,9 +85,13 @@ The test pyramid has two levels:
 
 - **Unit tests**: next to the code they test (`*_test.go`), fast, with no network and no
   database. Prefer black-box tests in the `<package>_test` package. The domain is covered here.
-- **Service tests**: in `service-tests/`. They build the gac binary, start it against a real
-  PostgreSQL and exercise it only through its public endpoints. They check the database directly
-  only for effects that the endpoints cannot observe.
+- **Service tests**: in `service-tests/`. They test gac as it is deployed, from outside: they build
+  the gac Docker image, start containers from it against a real PostgreSQL run by Docker Compose,
+  and observe them only through their public endpoints, plus exit code, logs and signals through
+  the docker CLI.
+  They observe an effect through an endpoint built for a business purpose whenever one exists, and
+  read the database directly only when none does. Never add an endpoint just to make something
+  testable.
 
 Every scenario in a change's specs is covered by at least one test, at the lowest level that can
 verify it. Name the test after the scenario.

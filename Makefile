@@ -1,6 +1,10 @@
-.PHONY: check fmt vet test service-test
+.PHONY: check fmt vet test image service-test
 
 COMPOSE := docker compose -f service-tests/compose.yaml
+IMAGE := gac:service-test
+GO_VERSION := $(shell go mod edit -json | sed -n 's/^[[:space:]]*"Go": "\(.*\)",*/\1/p')
+# Removes the gac containers left by the service tests (they carry this label).
+REMOVE_TEST_CONTAINERS := docker ps -aq --filter label=gac-service-test=true | xargs docker rm -f >/dev/null 2>&1 || true
 
 ## check: run every check the factory agents rely on (formatting, vet, tests)
 check: fmt vet test
@@ -18,10 +22,16 @@ vet:
 test:
 	go test ./...
 
-## service-test: run the service tests against PostgreSQL in Docker (needs Docker with Compose)
-service-test:
+## image: build the gac Docker image used by the service tests
+image:
+	docker build --build-arg GO_VERSION=$(GO_VERSION) -t $(IMAGE) .
+
+## service-test: run the service tests against the gac image and PostgreSQL (needs Docker with Compose)
+service-test: image
+	@$(REMOVE_TEST_CONTAINERS)
 	$(COMPOSE) up -d --wait
 	@status=0; \
-	go test -tags servicetest -count=1 ./service-tests/... || status=$$?; \
+	GAC_SERVICE_TEST_IMAGE=$(IMAGE) go test -tags servicetest -count=1 ./service-tests/... || status=$$?; \
+	$(REMOVE_TEST_CONTAINERS); \
 	$(COMPOSE) down -v; \
 	exit $$status
