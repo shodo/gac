@@ -1,6 +1,10 @@
 # Fase 1 probe: learn how OpenCode behaves on a GitHub-hosted runner before the factory
-# workflows rely on it. It installs a pinned OpenCode, prints its CLI help, lists the models
-# OpenCode Zen offers and sends one trivial prompt to the chosen model.
+# workflows rely on it.
+#
+# Run 1 (done) showed the `opencode run` flags, the Zen models and that the model answers.
+# This run answers what is still open:
+#   - does OpenCode use OPENCODE_API_KEY, or do free models answer without it?
+#   - are `deny` permissions enforced when `--auto` approves everything else?
 #
 # Manual only. It does not check out the repository: the agent has nothing to read or change.
 name: Factory probe
@@ -23,38 +27,47 @@ concurrency:
 
 env:
   OPENCODE_VERSION: 2.6.6
+  # The task given to the agent in both sandboxes: it needs the edit tool.
+  EDIT_TASK: >-
+    Create a file named probe.txt in the current directory containing the single line hello.
+    Use your file tools to do it. Then reply with DONE.
 
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Install OpenCode
         run: npm install --global "@opencode/cli@${OPENCODE_VERSION}"
 
-      # Each command may not exist in this version: report it and go on, so one run shows everything.
-      - name: Inspect the CLI
-        run: |
-          for cmd in "--version" "--help" "run --help" "auth --help" "models --help" "debug paths"; do
-            echo "::group::opencode $cmd"
-            opencode $cmd || echo "(exit $?: not available in this version)"
-            echo "::endgroup::"
-          done
-
-      - name: List the models of OpenCode Zen
+      - name: List the models
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-        run: |
-          opencode models opencode || opencode models || echo "(exit $?: could not list models)"
+        run: opencode models
 
-      # An empty directory with every tool denied: the model can only answer in text.
-      # Prepared and printed in a step without the API key, so the printed config cannot contain it
-      # (the repository is public, and so are its Actions logs).
-      - name: Prepare a sandbox directory
+      # `auth list` lists credentials, `auth export` would print them: only `list` is used.
+      - name: Credentials OpenCode knows about
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: opencode auth list || echo "(exit $?)"
+
+      # Does the free model answer without any key? If yes, the first run proved nothing about the key.
+      - name: Prompt without the API key
+        continue-on-error: true
+        env:
+          MODEL: ${{ inputs.model }}
+        run: timeout 120 opencode run --archived --model "$MODEL" "Reply with the single word OK and nothing else."
+
+      # Two sandboxes, prepared in a step without the API key (the repository and its logs are public):
+      #   deny/  edit, shell and webfetch denied: the agent must NOT be able to create the file;
+      #   allow/ only edit allowed: with --auto the agent SHOULD create it. This is the control that
+      #          shows the model really uses its tools, so a missing file in deny/ means something.
+      # Shell is denied in both: an agent with a shell could print its environment, API key included,
+      # into the JSON events that end up in the public log.
+      - name: Prepare the sandboxes
         run: |
-          mkdir -p "$RUNNER_TEMP/probe"
-          cd "$RUNNER_TEMP/probe"
-          cat > opencode.jsonc <<'JSON'
+          mkdir -p "$RUNNER_TEMP/deny" "$RUNNER_TEMP/allow"
+          cat > "$RUNNER_TEMP/deny/opencode.jsonc" <<'JSON'
           {
             "$schema": "https://opencode.ai/config.json",
             "permissions": [
@@ -64,16 +77,55 @@ jobs:
             ]
           }
           JSON
-          # The docs mix the V1 (`permission`) and V2 (`permissions`) schemas: show the effective
-          # config so the log proves whether the denials above were applied.
-          echo "::group::effective config"
-          opencode debug config || echo "(exit $?: 'debug config' not available in this version)"
-          echo "::endgroup::"
+          cat > "$RUNNER_TEMP/allow/opencode.jsonc" <<'JSON'
+          {
+            "$schema": "https://opencode.ai/config.json",
+            "permissions": [
+              { "action": "edit", "resource": "*", "effect": "allow" },
+              { "action": "shell", "resource": "*", "effect": "deny" },
+              { "action": "webfetch", "resource": "*", "effect": "deny" }
+            ]
+          }
+          JSON
 
-      - name: Send one prompt to the model
-        working-directory: ${{ runner.temp }}/probe
+      - name: Agent with edit allowed (control)
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}/allow
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-          # Workflow input: passed as data, never interpolated into the script.
           MODEL: ${{ inputs.model }}
-        run: timeout 180 opencode run --model "$MODEL" "Reply with the single word OK and nothing else."
+        run: |
+          timeout 300 opencode run --auto --archived --format json --model "$MODEL" "$EDIT_TASK" \
+            > "$RUNNER_TEMP/allow.jsonl"
+
+      - name: Agent with edit denied
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}/deny
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          timeout 300 opencode run --auto --archived --format json --model "$MODEL" "$EDIT_TASK" \
+            > "$RUNNER_TEMP/deny.jsonl"
+
+      # Printed in a step without the API key. Fails the job only if the denied agent wrote the file.
+      - name: Check the results
+        run: |
+          for box in allow deny; do
+            echo "::group::$box: JSON events"
+            cat "$RUNNER_TEMP/$box.jsonl" || true
+            echo "::endgroup::"
+            echo "$box: files in the sandbox:"; ls -la "$RUNNER_TEMP/$box"
+          done
+
+          if [ -e "$RUNNER_TEMP/allow/probe.txt" ]; then
+            echo "control: the agent created probe.txt where edit is allowed"
+          else
+            echo "::warning::control: no probe.txt where edit is allowed; the model did not use its tools, so the deny result below proves nothing"
+          fi
+
+          if [ -e "$RUNNER_TEMP/deny/probe.txt" ]; then
+            echo "::error::the agent created probe.txt although edit and shell are denied: deny rules are NOT enforced"
+            exit 1
+          fi
+          echo "deny: no probe.txt, as expected"
