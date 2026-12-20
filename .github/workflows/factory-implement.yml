@@ -34,6 +34,11 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    # -o pipefail: a failing command in a pipeline fails the step.
+    shell: bash
+
 concurrency:
   group: factory-${{ inputs.change }}
   cancel-in-progress: false
@@ -170,8 +175,11 @@ jobs:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
         run: |
           # Raw objects (files, binary ones too, and commit messages), not a diff that skips binaries.
-          if [ -n "$OPENCODE_API_KEY" ] && git rev-list --objects "$BASE_SHA..HEAD" | cut -d' ' -f1 \
-              | git cat-file --batch | grep -aqF "$OPENCODE_API_KEY"; then
+          [ -n "$OPENCODE_API_KEY" ] || exit 0
+          # Fail closed: if listing or reading the objects fails, the step fails.
+          git rev-list --objects "$BASE_SHA..HEAD" | cut -d' ' -f1 > "$RUNNER_TEMP/objects"
+          git cat-file --batch < "$RUNNER_TEMP/objects" > "$RUNNER_TEMP/contents"
+          if grep -aqF "$OPENCODE_API_KEY" "$RUNNER_TEMP/contents"; then
             echo "::error::the API key appears in the implementer's commits: nothing is pushed; rotate the key"
             exit 1
           fi
@@ -274,8 +282,11 @@ jobs:
           # are the spend cap and rotating the key.
           b64="$(printf '%s' "$OPENCODE_API_KEY" | base64 -w0)"
           # Raw objects (files, binary ones too, and commit messages), not a diff that skips binaries.
-          if git rev-list --objects "$BASE..refs/factory/work" | cut -d' ' -f1 \
-              | git cat-file --batch | grep -aqF -e "$OPENCODE_API_KEY" -e "$b64"; then
+          # Exactly the commits that will be pushed. Fail closed: if listing or reading the objects
+          # fails, the step fails.
+          git rev-list --objects "$BASE..refs/factory/work" | cut -d' ' -f1 > "$RUNNER_TEMP/objects"
+          git cat-file --batch < "$RUNNER_TEMP/objects" > "$RUNNER_TEMP/contents"
+          if grep -aqF -e "$OPENCODE_API_KEY" -e "$b64" "$RUNNER_TEMP/contents"; then
             echo "::error::the API key appears in the bundle: nothing is pushed; rotate the key"
             exit 1
           fi
