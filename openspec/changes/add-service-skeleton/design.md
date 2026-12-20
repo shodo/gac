@@ -22,7 +22,8 @@ skeleton". Requirements are in `specs/health-check/spec.md` and `specs/service-r
 **Non-Goals:**
 
 - No domain model, no domain tables, no authorization API.
-- No container image for gac, no Dockerfile, no deployment manifests.
+- No image publishing (registry, tags, release pipeline) and no deployment manifests: the image is
+  built locally and in CI for the service tests only.
 - No metrics, tracing, or log-level configuration.
 - No TLS termination: gac speaks plain HTTP and expects a proxy or mesh in front of it.
 - No separate `migrate` command: migrations run only at startup (see Decisions).
@@ -66,26 +67,32 @@ PostgreSQL advisory-lock session locker (`lock.NewPostgresSessionLocker`) that s
 - *Alternative*: a separate `gac migrate` command or a migration job — more moving parts for a
   service with no deployment yet. Applying at startup is simple and safe with the advisory lock; it
   can be revisited when a deployment model exists.
-- Transitive dependencies brought in by goose (e.g. `github.com/sethvargo/go-retry`,
-  `github.com/mfridman/interpolate`, `golang.org/x/sync`) are accepted as part of this decision.
+- `postgres.Migrate` returns how many migrations it applied, so that startup can log it.
+- Transitive dependencies brought in by goose (`github.com/mfridman/interpolate`,
+  `go.uber.org/multierr`, and newer versions of `golang.org/x/sync` and `golang.org/x/text`) are
+  accepted as part of this decision; `go.mod` is the authoritative list.
 
 ### D3. Package layout
 
 ```
-cmd/gac/main.go                 wiring only: main() calls run(ctx, getenv, stderr) and exits with its code
+cmd/gac/main.go                 wiring only: main() calls run(ctx, lookupEnv, stderr) and exits with its code
 internal/platform/config/       Config value object, built from environment variables
 internal/platform/postgres/     Open (pool + startup ping), Migrate (goose provider)
 internal/health/app/            Readiness: runs the database check with a timeout, returns a Report
 internal/health/http/           handlers for /health/live and /health/ready
 migrations/                     *.sql + migrations.go (embed.FS)
 service-tests/                  compose.yaml + Go service tests
+Dockerfile                      multi-stage build of the gac image (see D7)
+.dockerignore                   keeps the build context to the Go sources
 ```
 
 - Health has no domain, so `internal/health` has no `domain/` package. `app.Readiness` depends on
   a small interface it declares, `Pinger { Ping(ctx) error }`, which `*pgxpool.Pool` satisfies; the
   unit tests pass a fake pinger.
 - `run` takes its environment and output as parameters, so configuration errors and exit codes are
-  testable without spawning a process; the service tests still cover them end to end.
+  testable without spawning a process; the service tests still cover them end to end, through the
+  image. `lookupEnv` has the signature of `os.LookupEnv`, so that an unset variable can be told
+  apart from an empty one.
 
 ### D4. Configuration
 
@@ -98,10 +105,12 @@ service-tests/                  compose.yaml + Go service tests
   carries every libpq option (`sslmode`, `pool_max_conns`, ...) without new variables, and it is a
   single secret to inject.
 - `config.Load(lookup func(string) (string, bool)) (Config, error)` validates the port and the
-  presence of the URL. The URL syntax is validated by `pgxpool.ParseConfig` in
-  `postgres.Open`; `run` wraps that error as `GAC_DATABASE_URL: ...`. pgx redacts the password in
-  its parse errors; connection errors are logged without the connection string. `Config` has no
-  `String()` that prints the URL.
+  presence of the URL. The URL syntax is validated by `pgxpool.ParseConfig` in `postgres.Open`.
+  pgx's parse error is not passed on: its inner error can quote the original string, password
+  included, so `Open` returns the fixed `ErrInvalidConnectionString` instead. `run` wraps every
+  `Open` error as `GAC_DATABASE_URL: ...`, so the message says which variable to fix but not
+  what is wrong with it. Connection errors from pgx name only user, database and host, and are
+  passed on. `Config` has no `String()` that prints the URL.
 - The `GAC_` prefix keeps gac's own settings apart from the libpq `PG*` variables. pgx still reads
   `PG*` as fallbacks for fields the connection string leaves out; this is not documented as a gac
   feature and the service tests always pass a complete URL.
@@ -128,35 +137,80 @@ JSON handler on standard error, so errors required by the spec appear there.
   maps to `503` with the fixed `unavailable` body. The error itself is logged, never returned.
 - Response bodies are fixed JSON objects encoded with `encoding/json`.
 
-### D7. Service tests
+### D7. Service tests run gac as a Docker image
 
-- `service-tests/compose.yaml` runs only PostgreSQL (`postgres:18-alpine`), published on host port
-  `55432` to avoid clashing with a local PostgreSQL, data on `tmpfs`, with a `pg_isready`
-  healthcheck so `docker compose up --wait` returns when the database accepts connections.
-- The Go tests live in package `servicetests` behind the build tag `servicetest`, so `make check`
-  (`go test ./...`) does not run them and does not need Docker.
-- `TestMain` builds `./cmd/gac` into a temporary directory once. Each test creates its own database
-  (`CREATE DATABASE gac_test_<random>`) through an admin connection, starts the binary on a free
-  port with `GAC_DATABASE_URL` pointing to it, waits for `/health/live`, and stops it with `SIGTERM`
-  at cleanup. Per-test databases keep tests independent and allow `t.Parallel()`.
-- The admin connection URL comes from `GAC_SERVICE_TEST_DATABASE_URL`, defaulting to the compose
-  database (`postgres://gac:gac@localhost:55432/gac?sslmode=disable`).
-- "Database down" is produced for real: the test drops the test database with
-  `DROP DATABASE ... WITH (FORCE)`, which terminates gac's connections and prevents reconnection.
-  This covers "Liveness does not depend on the database" and "Readiness reports unavailable when the
-  database is down" end to end.
-- "Database too slow" is covered by a unit test with a pinger that blocks until its context ends.
-- Direct database reads are limited to `goose_db_version`, for effects endpoints cannot observe
-  (migrations applied exactly once).
-- `make service-test` runs `docker compose up -d --wait`, then
-  `go test -tags servicetest -count=1 ./service-tests/...`, and always runs
-  `docker compose down -v` afterwards, keeping the test exit status.
+The service tests exercise what will be deployed: the gac image, from outside.
+
+**Image**
+
+- `Dockerfile` at the repository root, multi-stage. The build stage
+  (`golang:<go.mod version>-alpine`) runs `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w"`
+  of `./cmd/gac`, with BuildKit cache mounts for the module and build caches. The binary is
+  statically linked.
+- The final stage is `gcr.io/distroless/static-debian12:nonroot`: no shell, no package manager,
+  runs as a non-root user, and still has CA certificates and tzdata. `EXPOSE 8080`,
+  `ENTRYPOINT ["/gac"]` in exec form, so gac is PID 1 and receives `docker stop`'s `SIGTERM`
+  directly (gac installs a handler, so the PID 1 signal rules do not drop it).
+- `.dockerignore` excludes everything but `go.mod`, `go.sum`, `cmd/`, `internal/`, `migrations/`.
+- *Alternative*: `scratch` — even smaller, but lacks CA certificates and a non-root user entry.
+- *Alternative*: testcontainers-go — a large dependency tree for what the docker CLI already does;
+  AGENTS.md asks for the standard library only.
+
+**Topology**
+
+- `service-tests/compose.yaml` runs only PostgreSQL (`postgres:18-alpine`), on a network with the
+  fixed name `gac-service-tests`, data on `tmpfs`, `pg_isready` healthcheck so
+  `docker compose up --wait` returns when it accepts connections. It also publishes host port
+  `55432`, used only by the test process to administer databases.
+- Each test starts its own gac containers from the image with `docker run -d` through `os/exec`
+  (no Docker SDK), attached to `gac-service-tests` and labelled `gac-service-test=true`. gac
+  reaches PostgreSQL as `postgres:5432` on that network.
+- The container's HTTP port is published on a random loopback port (`-p 127.0.0.1::<port>`), read
+  back with `docker port`. Because the host port is random, every scenario can run in its own
+  container, including "Default port" (no `GAC_HTTP_PORT`, container port 8080).
+
+**What the tests observe**
+
+- The service only through HTTP on the published port.
+- Exit code with `docker wait`, output with `docker logs` (stdout and stderr kept apart), signals
+  with `docker stop --time 15` (`SIGTERM`, then `SIGKILL` after 15s, so a hang shows up as a
+  non-zero exit code and a stop that takes longer than 10s).
+- "Never accepts HTTP connections" means no HTTP response before the container exits. A TCP connect
+  is not enough: Docker's port proxy accepts connections even when nothing listens in the container.
+- The tests observe effects through the public endpoints whenever one built for a business
+  purpose exposes them. They read the database directly only when no such endpoint exists;
+  an endpoint is never added just to make something testable. In this change no endpoint
+  exposes the migration history, so the migration scenarios read `goose_db_version`, and
+  "Migration history is corrupt" sets up its table before start.
+
+**Harness**
+
+- Go package `servicetests` behind the build tag `servicetest`, so `make check` does not need
+  Docker. `TestMain` checks that the image exists (`docker image inspect`) and fails with a hint
+  to use `make service-test` if not.
+- Each test creates its own database (`CREATE DATABASE gac_test_<random>`) through the admin URL
+  `GAC_SERVICE_TEST_DATABASE_URL` (default
+  `postgres://gac:gac@localhost:55432/gac?sslmode=disable`); gac gets the same database at
+  `postgres:5432`. Per-test databases and containers keep tests independent and allow
+  `t.Parallel()`.
+- Cleanup removes each test's containers (`docker rm -f`) and drops its database; on failure the
+  test logs the container's `docker logs`.
+- The image name comes from `GAC_SERVICE_TEST_IMAGE`, default `gac:service-test`.
+- "Database down" is produced for real by dropping the test database `WITH (FORCE)`, which
+  terminates gac's connections and prevents reconnection. "Database too slow" stays a unit test
+  with a pinger that blocks until its context ends.
+
+**Make target**
+
+- `make service-test`: `docker build -t gac:service-test .`, `docker compose up -d --wait`,
+  `go test -tags servicetest -count=1 ./service-tests/...`, then always removes the containers
+  labelled `gac-service-test=true` and runs `docker compose down -v`, keeping the test exit status.
 
 ### D8. CI
 
 A second job, `service-test`, in `.github/workflows/CI.yml`, on the same triggers as `check`:
 checkout, `actions/setup-go` from `go.mod`, `make service-test`. GitHub-hosted Ubuntu runners
-include Docker with the Compose plugin, so nothing else is installed.
+include Docker with the Compose plugin and BuildKit, so nothing else is installed.
 
 ### D9. Removing the root package
 
@@ -174,8 +228,12 @@ later change.
 - [Fail-fast when the database is down at startup can cause restart loops] → Intended: the
   orchestrator retries; a 10-second connect timeout gives a database that is still starting some
   slack.
-- [Docker-dependent service tests are slower and need Docker] → Kept out of `make check` by a build
-  tag; per-test databases on one container keep them fast.
+- [Service tests need Docker and an image build] → Kept out of `make check` by a build tag; BuildKit
+  cache mounts keep rebuilds to seconds; one PostgreSQL container shared through per-test databases.
+- [Docker's port proxy accepts TCP connections for stopped services] → Tests assert on HTTP
+  responses, never on TCP connects.
+- [Leftover containers after an interrupted run] → Containers are labelled; `make service-test`
+  removes them before and after the run.
 - [Port 55432 may be busy on a developer machine] → Overridable through
   `GAC_SERVICE_TEST_DATABASE_URL` and the compose port mapping.
 - [First third-party modules] → Limited to pgx and goose, both justified above.

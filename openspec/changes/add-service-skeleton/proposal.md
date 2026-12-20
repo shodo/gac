@@ -22,8 +22,10 @@ that run both locally and in GitHub Actions.
   - `GET /health/live`: the process is up and serving requests.
   - `GET /health/ready`: the service can serve traffic, which requires PostgreSQL to answer;
     returns `503` when the database is down.
+- Add a `Dockerfile` that builds gac into a minimal image (static binary, distroless, non-root).
 - Add service tests in `service-tests/`: a `docker compose` file that runs PostgreSQL, and Go tests
-  that build the gac binary, start it against that database and call its public endpoints.
+  that start containers from the gac image against that database and observe them only from
+  outside: HTTP, exit code, logs and signals.
 - Add `make service-test` and a GitHub Actions job that runs it on every pull request and on `main`.
 - **BREAKING**: remove the root `gac` package (`gac.go`, `gac_test.go`), which describes gac as a
   library and exports only a placeholder `Version` constant. gac is a service; nothing imports it.
@@ -50,5 +52,7 @@ None: there are no existing specs.
 - **API**: first public endpoints, `GET /health/live` and `GET /health/ready`.
 - **Dependencies**: first third-party modules, introduced and justified in `design.md`:
   `github.com/jackc/pgx/v5` (PostgreSQL driver) and `github.com/pressly/goose/v3` (migrations).
-- **Tooling**: new `make service-test` target (needs Docker with Compose); new CI job running it.
-- **Docs**: `AGENTS.md` (the `make service-test` row stops being "not available yet"), `README.md`.
+- **Tooling**: `Dockerfile` for the gac image; new `make service-test` target (needs Docker with
+  Compose); new CI job running it.
+- **Docs**: `AGENTS.md` (the `make service-test` row stops being "not available yet"; the Testing
+  section describes service tests against the gac image), `README.md`.
