@@ -12,8 +12,8 @@
 #        usage limit, so this run uses the paid model.
 #
 # Manual only. It does not check out the repository. The agent steps get the API key (the paid
-# model needs it), so the agents' raw JSON events are never printed: an agent allowed to read
-# files could read /proc/self/environ. The log shows only a summary, with long tokens redacted.
+# model needs it), so nothing the agents write is printed: an agent allowed to read files could
+# read /proc/self/environ. The log shows only tool names, errors, token counts and cost.
 name: Factory probe
 
 on:
@@ -47,6 +47,12 @@ jobs:
     steps:
       - name: Install OpenCode
         run: npm install --global "@opencode/cli@${OPENCODE_VERSION}"
+
+      # No agent runs here: the key only lets OpenCode list the models this account can use.
+      - name: List the models
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: opencode models
 
       #   edit-only/  deny everything, then allow edit: the agent SHOULD create the file
       #               (the control: it proves the allowlist lets the needed tool through);
@@ -101,15 +107,13 @@ jobs:
           timeout 300 opencode run --auto --archived --format json --model "$MODEL" "$TASK" \
             > "$RUNNER_TEMP/read-only.jsonl"
 
-      # A summary only, never the raw events. Fails the job if the read-only agent wrote the file,
+      # A summary only: never the raw events or the agents' text. Fails the job if the read-only agent wrote the file,
       # or if any agent used a tool that can reach outside the sandbox (code execution,
       # automations, subagents, sessions, worktrees, the web, a shell).
       - name: Check the results
         run: |
           status=0
           forbidden='^(execute|automation|subagent|task|session|worktree|websearch|webfetch|bash|shell)'
-          # Anything that looks like a credential (a run of 20+ key-like characters) is hidden.
-          redact() { sed -E 's/[A-Za-z0-9_-]{20,}/[redacted]/g'; }
 
           for box in edit-only read-only; do
             events="$RUNNER_TEMP/$box.jsonl"
@@ -126,9 +130,6 @@ jobs:
                cache_read: (map(.tokens.cache.read) | add // 0),
                output: (map(.tokens.output + (.tokens.reasoning // 0)) | add // 0),
                cost_usd: (map(.cost // 0) | add // 0)}' "$events" 2>/dev/null || true
-            echo "final answer (first 400 characters, redacted):"
-            jq -r 'select(.type == "text") | .part.text' "$events" 2>/dev/null | tail -n 20 | head -c 400 | redact || true
-            echo
 
             if jq -r 'select(.type == "tool_use") | .part.tool' "$events" 2>/dev/null | grep -Eq "$forbidden"; then
               echo "::error::$box: the agent used a tool that the allowlist should have removed"
