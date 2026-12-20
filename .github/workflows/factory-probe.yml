@@ -62,8 +62,10 @@ jobs:
       #   deny/  edit, shell and webfetch denied: the agent must NOT be able to create the file;
       #   allow/ only edit allowed: with --auto the agent SHOULD create it. This is the control that
       #          shows the model really uses its tools, so a missing file in deny/ means something.
-      # Shell is denied in both: an agent with a shell could print its environment, API key included,
-      # into the JSON events that end up in the public log.
+      # Neither sandbox gets the API key: the sandbox is what is under test, the agent can still read
+      # files (/proc/self/environ included), and its JSON events are printed in the public log.
+      # If the free model needs the key, these steps fail and the log says so, with nothing exposed.
+      # Shell is denied in both as well.
       - name: Prepare the sandboxes
         run: |
           mkdir -p "$RUNNER_TEMP/deny" "$RUNNER_TEMP/allow"
@@ -92,7 +94,6 @@ jobs:
         continue-on-error: true
         working-directory: ${{ runner.temp }}/allow
         env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           MODEL: ${{ inputs.model }}
         run: |
           timeout 300 opencode run --auto --archived --format json --model "$MODEL" "$EDIT_TASK" \
@@ -102,13 +103,13 @@ jobs:
         continue-on-error: true
         working-directory: ${{ runner.temp }}/deny
         env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           MODEL: ${{ inputs.model }}
         run: |
           timeout 300 opencode run --auto --archived --format json --model "$MODEL" "$EDIT_TASK" \
             > "$RUNNER_TEMP/deny.jsonl"
 
-      # Printed in a step without the API key. Fails the job only if the denied agent wrote the file.
+      # No step that produced these files had the API key. Fails the job only if the denied agent
+      # wrote the file.
       - name: Check the results
         run: |
           for box in allow deny; do
