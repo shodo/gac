@@ -24,7 +24,67 @@ Run the formatting check, `go vet` and the unit tests:
 make check
 ```
 
-How to run the service locally and its service tests will be documented as they are added.
+### Configuration
+
+gac reads its configuration from environment variables:
+
+| Variable | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `GAC_HTTP_PORT` | no | `8080` | TCP port gac listens on |
+| `GAC_DATABASE_URL` | yes | | PostgreSQL connection string, e.g. `postgres://user:password@host:5432/db?sslmode=disable` |
+
+At startup gac connects to PostgreSQL (it exits if the database does not answer within 10 seconds),
+applies the pending migrations in `migrations/`, then starts listening. It shuts down gracefully on
+`SIGINT` or `SIGTERM`.
+
+### Running gac locally
+
+Start PostgreSQL with the Compose file of the service tests, then run gac against it:
+
+```sh
+docker compose -f service-tests/compose.yaml up -d --wait
+GAC_DATABASE_URL='postgres://gac:gac@localhost:55432/gac?sslmode=disable' go run ./cmd/gac
+```
+
+To run gac as a container instead, build the image and attach it to the Compose network, where
+PostgreSQL is reachable as `postgres`:
+
+```sh
+make image
+docker run --rm --network gac-service-tests -p 8080:8080 \
+  -e GAC_DATABASE_URL='postgres://gac:gac@postgres:5432/gac?sslmode=disable' \
+  gac:service-test
+```
+
+Stop PostgreSQL, and delete its data, with:
+
+```sh
+docker compose -f service-tests/compose.yaml down -v
+```
+
+### Health endpoints
+
+| Endpoint | Answer |
+| --- | --- |
+| `GET /health/live` | `200 {"status":"ok"}` while the process serves requests |
+| `GET /health/ready` | `200 {"status":"ok","checks":{"database":"ok"}}` when PostgreSQL answers within 2 seconds, `503 {"status":"unavailable","checks":{"database":"unavailable"}}` otherwise |
+
+### Service tests
+
+The service tests build the gac Docker image and test it from outside: each test starts its own
+gac containers against a PostgreSQL run by Docker Compose, calls their endpoints, and checks exit
+code, logs and signal handling through the docker CLI. They need Docker with the Compose plugin:
+
+```sh
+make service-test
+```
+
+The target builds the image `gac:service-test`, starts PostgreSQL (host port `55432`, network
+`gac-service-tests`), runs the tests and removes every container it started. To run the tests by
+hand against an image and a PostgreSQL that are already up, use
+`go test -tags servicetest -count=1 ./service-tests/...`; `GAC_SERVICE_TEST_IMAGE` and
+`GAC_SERVICE_TEST_DATABASE_URL` override the image and the admin URL of PostgreSQL as seen from the
+host.
 
 Conventions for code, architecture and tests are in [AGENTS.md](AGENTS.md).
 

@@ -21,3 +21,15 @@ jobs:
           go-version-file: go.mod
       - name: Run 
         run: make check
+  service-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Go-setup
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Run service tests
+        run: make service-test

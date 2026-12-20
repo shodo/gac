@@ -1,0 +1,26 @@
+# PostgreSQL for the service tests and for running gac locally.
+# The service tests start their own gac containers from the image, attached to the network below
+# (see harness_test.go); gac reaches PostgreSQL there as postgres:5432. Port 55432 on the host is
+# used only by the tests to create and drop databases.
+name: gac-service-tests
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: gac
+      POSTGRES_PASSWORD: gac
+      POSTGRES_DB: gac
+    ports:
+      - "55432:5432"
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gac -d gac"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+networks:
+  default:
+    name: gac-service-tests
