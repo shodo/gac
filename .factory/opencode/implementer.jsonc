@@ -1,0 +1,20 @@
+// OpenCode permissions for the implementer. The workflow copies this file to opencode.jsonc at
+// the repository root before the agent runs; it is never committed there.
+//
+// Allowlist: deny everything, then allow only what the implementer needs. The last matching rule
+// wins. A denylist is not enough: the probe (factory-probe.yml) showed that with only some tools
+// denied the agent still had code execution with network access, automations able to run shell
+// commands, subagents and worktrees.
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "deny" },
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "edit", "resource": "*", "effect": "allow" },
+    { "action": "shell", "resource": "make *", "effect": "allow" },
+    { "action": "shell", "resource": "go *", "effect": "allow" },
+    { "action": "shell", "resource": "gofmt *", "effect": "allow" },
+    { "action": "shell", "resource": "git *", "effect": "allow" },
+    { "action": "shell", "resource": "git push*", "effect": "deny" }
+  ]
+}
