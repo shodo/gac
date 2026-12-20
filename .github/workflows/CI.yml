@@ -33,3 +33,20 @@ jobs:
           go-version-file: go.mod
       - name: Run service tests
         run: make service-test
+  check-branch-name:
+    # Pull requests only: on push to main the job is skipped, and a skipped job
+    # counts as passed for required status checks.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # The pull request merge commit and its first parent, the tip of the base branch.
+          fetch-depth: 2
+      - name: Changes to openspec/changes/ come from change/<name>
+        env:
+          # Chosen by whoever opens the pull request: pass it as data, never interpolate it into run.
+          HEAD_REF: ${{ github.head_ref }}
+        run: scripts/check-branch-name.sh "$HEAD_REF" HEAD^1
