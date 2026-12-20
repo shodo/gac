@@ -1,16 +1,21 @@
 # Fase 1: the implementer agent, started by hand on one OpenSpec change.
 #
-# It checks out change/<name>, runs OpenCode with the implementer prompt and permissions
-# (.factory/), then checks the agent's work itself and pushes it only if every check passes:
-#   - no protected file changed (specs, workflows, AGENTS.md, Makefile, ...);
-#   - make check, make service-test and make check-branch-name pass.
+# Two jobs, so that no code the agent wrote or touched ever runs next to a GitHub token with
+# write access:
 #
-# Security, from what the probe (factory-probe.yml) showed:
-#   - the agent never gets a GitHub token: the checkout does not persist credentials, and only the
-#     final push step, after the agent has finished, has the token;
-#   - the agent runs under an allowlist of tools (.factory/opencode/implementer.jsonc);
-#   - the agent has the model API key, so its raw events are never printed. The log shows tools,
-#     errors, tokens, cost and the agent's final report with long tokens redacted.
+#   implement  contents: read, no token in the checkout. Runs OpenCode with the implementer
+#              prompt and permissions (.factory/), then checks the work: no protected file
+#              changed, no API key in the diff, make check, make service-test and the
+#              branch-name check pass. Hands the new commits over as a git bundle artifact.
+#              This job runs agent-written code (the tests), so everything in it, including
+#              $GITHUB_ENV and the files on disk, is treated as untrusted.
+#
+#   push       contents: write. Fresh checkout, no agent code run, git hooks disabled. Takes the
+#              bundle, checks again that it only fast-forwards the branch and changes no
+#              protected file, then pushes.
+#
+# The agent has the model API key, so its raw events are never printed: the job summary shows
+# tools, errors, tokens, cost and its final report with long tokens redacted.
 name: Factory implement
 
 on:
@@ -38,13 +43,15 @@ env:
   # Workflow inputs: passed as data, never interpolated into scripts.
   CHANGE: ${{ inputs.change }}
   MODEL: ${{ inputs.model }}
+  # Protected paths: the implementer must not change them (except the change's tasks.md).
+  PROTECTED: '^(openspec/|AGENTS\.md$|CLAUDE\.md$|Makefile$|scripts/|\.github/|\.factory/|\.agents/)'
 
 jobs:
   implement:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
-      contents: write # only the final push step uses the token
+      contents: read
     steps:
       - name: Validate the change name
         run: |
@@ -80,9 +87,10 @@ jobs:
         run: |
           git config user.name "gac-factory-implementer"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # Permissions: copied to the root, where OpenCode reads them, and kept out of commits.
-          cp .factory/opencode/implementer.jsonc opencode.jsonc
-          echo "opencode.jsonc" >> .git/info/exclude
+          # Permissions go in the global config directory, outside the workspace, read-only.
+          mkdir -p "$HOME/.config/opencode"
+          cp .factory/opencode/implementer.jsonc "$HOME/.config/opencode/opencode.jsonc"
+          chmod 444 "$HOME/.config/opencode/opencode.jsonc"
           # The prompt, with the (validated) change name filled in.
           sed "s/\${CHANGE}/$CHANGE/g" .factory/prompts/implementer.md > "$RUNNER_TEMP/prompt.md"
           echo "::group::effective config"
@@ -98,7 +106,7 @@ jobs:
             --title "implement $CHANGE" "$(cat "$RUNNER_TEMP/prompt.md")" \
             > "$RUNNER_TEMP/events.jsonl"
 
-      # No API key from here on. Never the raw events: only a summary.
+      # Never the raw events: only a summary.
       - name: Summary of the agent run
         run: |
           events="$RUNNER_TEMP/events.jsonl"
@@ -131,9 +139,6 @@ jobs:
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-          status="$(jq -r 'select(.type == "text") | .part.text' "$events" | grep -Eo '^STATUS: (DONE|BLOCKED)' | tail -n 1 || true)"
-          echo "AGENT_STATUS=${status#STATUS: }" >> "$GITHUB_ENV"
-
       - name: Commit work the agent left uncommitted
         run: |
           if [ -n "$(git status --porcelain)" ]; then
@@ -146,17 +151,26 @@ jobs:
 
       - name: Check protected files
         run: |
-          allowed_openspec="openspec/changes/$CHANGE/tasks.md"
-          bad="$(git diff --name-only "$BASE_SHA" HEAD | grep -E \
-            '^(openspec/|AGENTS\.md$|CLAUDE\.md$|Makefile$|scripts/|\.github/|\.factory/|\.agents/)' \
-            | grep -vxF "$allowed_openspec" || true)"
-          new_or_changed_migrations="$(git diff --name-only --diff-filter=MDR "$BASE_SHA" HEAD -- migrations/ || true)"
-          if [ -n "$bad$new_or_changed_migrations" ]; then
+          bad="$(git diff --name-only "$BASE_SHA" HEAD | grep -E "$PROTECTED" \
+            | grep -vxF "openspec/changes/$CHANGE/tasks.md" || true)"
+          migrations="$(git diff --name-only --diff-filter=MDR "$BASE_SHA" HEAD -- migrations/ || true)"
+          if [ -n "$bad$migrations" ]; then
             echo "::error::the implementer changed protected files:"
-            printf '%s\n' $bad $new_or_changed_migrations
+            printf '%s\n' $bad $migrations
             exit 1
           fi
           echo "no protected file changed"
+
+      # The key must not end up in the commits, which become public once pushed.
+      - name: Check that the API key is not in the diff
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          if [ -n "$OPENCODE_API_KEY" ] && git diff "$BASE_SHA" HEAD | grep -qF "$OPENCODE_API_KEY"; then
+            echo "::error::the API key appears in the implementer's commits: nothing is pushed; rotate the key"
+            exit 1
+          fi
+          echo "API key not found in the diff"
 
       - name: make check
         run: make check
@@ -170,18 +184,85 @@ jobs:
       - name: Report open tasks
         run: |
           open="$(grep -c '^\s*- \[ \]' "openspec/changes/$CHANGE/tasks.md" || true)"
-          echo "agent status: ${AGENT_STATUS:-none}; open tasks: $open" | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ "${AGENT_STATUS:-}" != "DONE" ] || [ "$open" != "0" ]; then
+          echo "open tasks in tasks.md: $open" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$open" != "0" ]; then
             echo "::warning::the change is not complete: the work done so far is pushed, a human must look at it"
           fi
 
-      # The only step with the GitHub token, after every check passed.
+      - name: Bundle the new commits
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          if [ "$(git rev-parse HEAD)" != "$BASE_SHA" ]; then
+            git bundle create "$RUNNER_TEMP/out/work.bundle" "$BASE_SHA..HEAD"
+          fi
+
+      - name: Upload the bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: implementer-work
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: ignore
+          retention-days: 1
+
+  push:
+    needs: implement
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Validate the change name
+        run: |
+          printf '%s' "$CHANGE" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$' || exit 1
+          echo "BRANCH=change/$CHANGE" >> "$GITHUB_ENV"
+
+      - name: Fresh checkout of change/<name>
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRANCH }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: implementer-work
+          path: ${{ runner.temp }}/in
+
+      # The bundle comes from a job that ran agent-written code: check it again here.
+      - name: Check the bundle
+        run: |
+          bundle="$RUNNER_TEMP/in/work.bundle"
+          if [ ! -f "$bundle" ]; then
+            echo "no new commits to push"
+            echo "NOTHING=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          git -c core.hooksPath=/dev/null bundle verify "$bundle"
+          git -c core.hooksPath=/dev/null fetch --no-tags "$bundle" "HEAD:refs/factory/work"
+          base="$(git rev-parse HEAD)"
+          if ! git merge-base --is-ancestor "$base" refs/factory/work; then
+            echo "::error::the bundle does not fast-forward $BRANCH (the branch moved, or the history was rewritten)"
+            exit 1
+          fi
+          bad="$(git diff --name-only "$base" refs/factory/work | grep -E "$PROTECTED" \
+            | grep -vxF "openspec/changes/$CHANGE/tasks.md" || true)"
+          migrations="$(git diff --name-only --diff-filter=MDR "$base" refs/factory/work -- migrations/ || true)"
+          if [ -n "$bad$migrations" ]; then
+            echo "::error::the bundle changes protected files:"
+            printf '%s\n' $bad $migrations
+            exit 1
+          fi
+          git log --oneline "$base..refs/factory/work"
+
+      # The only step with a write token. It runs no agent code, and the token goes in an
+      # HTTP header for this one command, not in the URL or in .git/config.
       - name: Push to change/<name>
+        if: env.NOTHING != '1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$(git rev-parse HEAD)" = "$BASE_SHA" ]; then
-            echo "nothing to push"
-            exit 0
-          fi
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$BRANCH"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c core.hooksPath=/dev/null \
+              -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+              push origin "refs/factory/work:refs/heads/$BRANCH"
