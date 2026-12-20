@@ -14,15 +14,23 @@ it, they do not import it.
 | --- | --- | --- |
 | `make check` | gofmt check, `go vet`, unit tests | Before every commit. Must pass. |
 | `make service-test` | Builds the gac Docker image, then runs the service tests against it and a real PostgreSQL started with Docker Compose (needs Docker with the Compose plugin) | Before declaring a change complete. |
+| `make check-branch-name` | Fails if the branch touches `openspec/changes/` and is not named `change/<name>` (compares with `origin/main`: run `git fetch` first) | Before opening a pull request. |
 
 A change is complete only when every command above passes.
 
 ## Workflow
 
 - Every change starts as an OpenSpec change in `openspec/changes/<name>/` (proposal, design, specs, tasks).
+- Every change lives on its own branch named `change/<name>`, with the same `<name>` as its
+  directory in `openspec/changes/`. Create the branch before writing the proposal. One change per
+  branch, one pull request per branch. CI rejects pull requests that touch `openspec/changes/`
+  from any other branch.
 - Implement only what the change's specs and tasks describe. If a task is unclear, or the specs
   look wrong or incomplete, stop and report it: never edit the specs to fit the implementation.
 - Mark each task done in `tasks.md` as soon as it is implemented and its tests pass.
+- Commit once per task group in `tasks.md`, as soon as every task in the group is done and
+  `make check` passes. Do not bundle several groups in one commit. Name the group in the commit
+  message, for example `feat(authz): add policy value objects (tasks 2.1–2.3)`.
 
 ## Architecture
 

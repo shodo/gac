@@ -1,4 +1,4 @@
-.PHONY: check fmt vet test image service-test
+.PHONY: check fmt vet test image service-test check-branch-name
 
 COMPOSE := docker compose -f service-tests/compose.yaml
 IMAGE := gac:service-test
@@ -35,3 +35,8 @@ service-test: image
 	$(REMOVE_TEST_CONTAINERS); \
 	$(COMPOSE) down -v; \
 	exit $$status
+
+## check-branch-name: fail if this branch touches openspec/changes/ and is not named change/<name>
+## (compares with origin/main: run `git fetch` first)
+check-branch-name:
+	scripts/check-branch-name.sh "$$(git branch --show-current)" origin/main
