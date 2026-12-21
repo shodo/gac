@@ -14,9 +14,10 @@
 #              log. They cannot change exit codes, secrets or the push job's checks: judge a run
 #              by the PR diff and checks, not by this job's annotations.
 #
-#   push       contents: write. Fresh checkout, no agent code run, git hooks disabled. Takes the
-#              bundle, checks again that it only fast-forwards the branch and changes no
-#              protected file, then pushes.
+#   push       Fresh checkout, no agent code run, git hooks disabled. Takes the bundle, checks
+#              again that it only fast-forwards the branch and changes no protected file, then
+#              pushes with a token of the factory-implementer GitHub App. GITHUB_TOKEN stays
+#              read-only: a push made with it starts the CI only after a maintainer approves.
 #
 # The agent has the model API key, so its raw events are never printed: the job summary shows
 # tools, errors, tokens, cost and its final report with long tokens redacted.
@@ -330,7 +331,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write
+      # GITHUB_TOKEN only checks out and downloads the bundle: the push uses the App's token.
+      contents: read
     steps:
       - name: Validate the change name
         run: |
@@ -407,14 +409,28 @@ jobs:
           fi
           echo "API key not found in the bundle"
 
+      # The factory-implementer App (FACTORY_IMPLEMENTER_APP_ID, FACTORY_IMPLEMENTER_PRIVATE_KEY).
+      # Its pushes start the CI like a person's, and show as the App's bot. The token is limited
+      # to this repository and to contents: write, and the action revokes it when the job ends.
+      - name: Create the factory-implementer token
+        id: app-token
+        if: env.NOTHING != '1'
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.FACTORY_IMPLEMENTER_APP_ID }}
+          private-key: ${{ secrets.FACTORY_IMPLEMENTER_PRIVATE_KEY }}
+          permission-contents: write
+
       # The only step with a write token. It runs no agent code, and the token goes in an
       # HTTP header for this one command, not in the URL or in .git/config.
       - name: Push to change/<name>
         if: env.NOTHING != '1'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: |
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git -c core.hooksPath=/dev/null \
               -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
               push origin "refs/factory/work:refs/heads/$BRANCH"
+          echo "pushed as $APP_SLUG[bot]"
