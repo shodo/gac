@@ -96,27 +96,11 @@ jobs:
       - name: Install OpenCode
         run: npm install --global "@opencode/cli@${OPENCODE_VERSION}"
 
-      - name: Prepare the agent
-        run: |
-          git config user.name "gac-factory-implementer"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # Prompt and permissions come from the commit this workflow runs from ($GITHUB_SHA, on
-          # main), not from the change branch: the branch may predate them, and it is what the
-          # agent works on.
-          # Permissions go in the global config directory, outside the workspace, read-only.
-          mkdir -p "$HOME/.config/opencode"
-          git show "$GITHUB_SHA:.factory/opencode/implementer.jsonc" > "$HOME/.config/opencode/opencode.jsonc"
-          chmod 444 "$HOME/.config/opencode/opencode.jsonc"
-          # The prompt, with the (validated) change name filled in.
-          git show "$GITHUB_SHA:.factory/prompts/implementer.md" \
-            | sed "s/\${CHANGE}/$CHANGE/g" > "$RUNNER_TEMP/prompt.md"
-          echo "::group::effective config"
-          opencode debug config || true
-          echo "::endgroup::"
-
       # No agent runs here. opencode run does not fetch the paid models on its own: without this
       # step it fails with "Model unavailable". opencode models, with the key, fetches the
-      # account's models and caches them for the next step.
+      # account's models and caches them for the agent. It must run before the permissions are
+      # installed: with them in place it lists only the free models (run 50774531281), as if it
+      # had no key, apparently because the "*" deny rule applies to it too.
       - name: Load the model catalog
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
@@ -135,10 +119,28 @@ jobs:
             echo "::error::model $MODEL is not available to this account"
             echo "lines mentioning it, redacted, with hidden characters shown:"
             cat "$RUNNER_TEMP/models.out" "$RUNNER_TEMP/models.err" | grep -F "${MODEL#*/}" \
-              | redact | cut -c1-200 | cat -A || echo "(none)"
+              | redact | cut -c1-200 | cat -A | grep . || echo "(none)"
             exit 1
           fi
           echo "model $MODEL is available"
+
+      - name: Prepare the agent
+        run: |
+          git config user.name "gac-factory-implementer"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Prompt and permissions come from the commit this workflow runs from ($GITHUB_SHA, on
+          # main), not from the change branch: the branch may predate them, and it is what the
+          # agent works on.
+          # Permissions go in the global config directory, outside the workspace, read-only.
+          mkdir -p "$HOME/.config/opencode"
+          git show "$GITHUB_SHA:.factory/opencode/implementer.jsonc" > "$HOME/.config/opencode/opencode.jsonc"
+          chmod 444 "$HOME/.config/opencode/opencode.jsonc"
+          # The prompt, with the (validated) change name filled in.
+          git show "$GITHUB_SHA:.factory/prompts/implementer.md" \
+            | sed "s/\${CHANGE}/$CHANGE/g" > "$RUNNER_TEMP/prompt.md"
+          echo "::group::effective config"
+          opencode debug config || true
+          echo "::endgroup::"
 
       - name: Run the implementer
         continue-on-error: true
