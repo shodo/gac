@@ -264,7 +264,9 @@ jobs:
         run: |
           bad="$(git diff --no-renames --name-only "$BASE_SHA" HEAD | grep -E "$PROTECTED" \
             | grep -vxF "openspec/changes/$CHANGE/tasks.md" || true)"
-          migrations="$(git diff --no-renames --name-only --diff-filter=MD "$BASE_SHA" HEAD -- migrations/ || true)"
+          # Merged migrations are never edited or deleted (new ones may be added); the Go files
+          # in migrations/ (the embed and its test) are ordinary code.
+          migrations="$(git diff --no-renames --name-only --diff-filter=MD "$BASE_SHA" HEAD -- ':(glob)migrations/**/*.sql' || true)"
           if [ -n "$bad$migrations" ]; then
             echo "::error::the implementer changed protected files:"
             printf '%s\n' $bad $migrations
@@ -389,7 +391,9 @@ jobs:
           fi
           bad="$(git diff --no-renames --name-only "$base" refs/factory/work | grep -E "$PROTECTED" \
             | grep -vxF "openspec/changes/$CHANGE/tasks.md" || true)"
-          migrations="$(git diff --no-renames --name-only --diff-filter=MD "$base" refs/factory/work -- migrations/ || true)"
+          # Merged migrations are never edited or deleted (new ones may be added); the Go files
+          # in migrations/ (the embed and its test) are ordinary code.
+          migrations="$(git diff --no-renames --name-only --diff-filter=MD "$base" refs/factory/work -- ':(glob)migrations/**/*.sql' || true)"
           if [ -n "$bad$migrations" ]; then
             echo "::error::the bundle changes protected files:"
             printf '%s\n' $bad $migrations
