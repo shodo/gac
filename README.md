@@ -14,6 +14,7 @@ in pull requests, with a human approving the final merge. Pull requests updated 
 ## Requirements
 
 - Go 1.27 or later
+- PostgreSQL 18 or later (started by Docker for the service tests)
 - Docker, for PostgreSQL and the service tests
 
 ## Development
