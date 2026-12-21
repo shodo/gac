@@ -34,3 +34,16 @@ Requirements are in `specs/resources/spec.md`; types, signatures and error forma
   `git fetch && make check-branch-name` and `openspec validate add-resource-model --strict`; all
   pass. Check that every scenario in `specs/resources/spec.md` has a test named after it, and that
   `internal/authz/domain` imports only standard library packages (`go list -deps`)
+
+## 4. Part validation with named limits and a regular expression
+
+- [ ] 4.1 In `resource_urn.go`, replace the literals `1` and `64` with the constants
+  `minPartLength` and `maxPartLength`, also in the length error message (built from the
+  constants, text unchanged: `must be 1 to 64 characters`). Replace the byte loop with the
+  package-level `partPattern` regular expression `^[A-Za-z0-9-]+$` (design D3), keeping the
+  length check first and both error messages unchanged. Check that no numeric literal for the
+  part limits is left in `resource_urn.go`. The existing tests for task groups 1 and 2 pass
+  unmodified, and `make check` passes
+- [ ] 4.2 Re-run the final verification of task 3.1 (`make check`, `make service-test`,
+  `git fetch && make check-branch-name`, `openspec validate add-resource-model --strict`, the
+  scenario-to-test check and `go list -deps`); all pass

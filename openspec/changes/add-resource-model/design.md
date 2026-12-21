@@ -56,10 +56,23 @@ func (u ResourceURN) String() string // urn:gac:<tenant>:<type>:<id>
 
 ### D3. Validation and errors
 
-- A part is valid when `1 <= len(part) <= 64` and every byte is in `A–Z`, `a–z`, `0–9` or `-`.
-  Checked with a byte loop, not `regexp`: simpler, no compiled global, and it gives distinct
-  causes (empty, too long, forbidden character). Since every allowed character is a single ASCII
-  byte, a non-ASCII rune fails on its first byte and length in bytes equals length in characters.
+- A part is valid when `minPartLength <= len(part) <= maxPartLength` and it matches the regular
+  expression `^[A-Za-z0-9-]+$`.
+  - The limits are named, unexported package constants, `minPartLength = 1` and
+    `maxPartLength = 64`, using Go's MixedCaps naming for constants. No numeric literal for them appears in the code, including
+    the error message, which is built from the constants. They stay unexported: nothing outside
+    the package needs them, and the black-box tests use the values the spec states (64, 65).
+  - The character set is checked by a package-level `partPattern = regexp.MustCompile(...)`
+    built from a constant pattern literal. It is compiled once, at package initialization.
+    `MustCompile` can panic only if the literal is malformed, which the first unit test run
+    catches, so it does not break the "return errors, do not panic" rule for runtime input.
+    A regex states the allowed set declaratively, which replaces the hand-written byte
+    comparisons. Alternative considered: one regex `^[A-Za-z0-9-]{1,64}$` that also checks the
+    length; rejected because it merges the two causes into one error message (see below).
+  - The length check comes first and keeps its own error, so the two distinct causes (wrong
+    length, forbidden character) stay apart. Length is counted in bytes (`len`). Every allowed
+    character is a single ASCII byte, so for a valid part, bytes equal characters. A non-ASCII
+    rune is rejected either by the length check or by the regex.
 - Hyphens are allowed in any position, including leading, trailing and repeated (`-`, `a--b`):
   the request sets no further rule, and gac keeps no registry that would justify one.
 - Parts are validated in the order tenant, type, id; the first invalid one is reported.
