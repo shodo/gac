@@ -10,6 +10,7 @@ import (
 
 const (
 	resourceURNPrefix = "urn:gac:"
+	partSeparator     = ":"
 	minPartLength     = 1
 	maxPartLength     = 64
 	partPatternText   = `^[A-Za-z0-9-]+$`
@@ -47,14 +48,17 @@ func ParseResourceURN(text string) (ResourceURN, error) {
 	if !strings.HasPrefix(text, resourceURNPrefix) {
 		return ResourceURN{}, fmt.Errorf("%w: prefix: must start with %q", ErrInvalidResourceURN, resourceURNPrefix)
 	}
-	parts := strings.SplitN(strings.TrimPrefix(text, resourceURNPrefix), ":", 3)
-	if len(parts) < 2 {
+	// Split on the first two separators only: anything after them belongs to the id, which
+	// NewResourceURN then rejects (a separator is not a valid part character).
+	tenant, rest, found := strings.Cut(strings.TrimPrefix(text, resourceURNPrefix), partSeparator)
+	if !found {
 		return ResourceURN{}, fmt.Errorf("%w: type: missing", ErrInvalidResourceURN)
 	}
-	if len(parts) < 3 {
+	resourceType, id, found := strings.Cut(rest, partSeparator)
+	if !found {
 		return ResourceURN{}, fmt.Errorf("%w: id: missing", ErrInvalidResourceURN)
 	}
-	return NewResourceURN(parts[0], parts[1], parts[2])
+	return NewResourceURN(tenant, resourceType, id)
 }
 
 // Tenant is the part of the URN naming the tenant that owns the resource.
@@ -68,7 +72,7 @@ func (u ResourceURN) ID() string { return u.id }
 
 // String returns the canonical text form of the URN, urn:gac:<tenant>:<type>:<id>.
 func (u ResourceURN) String() string {
-	return resourceURNPrefix + u.tenant + ":" + u.resourceType + ":" + u.id
+	return resourceURNPrefix + u.tenant + partSeparator + u.resourceType + partSeparator + u.id
 }
 
 func validatePart(part, value string) error {
