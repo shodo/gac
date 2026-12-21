@@ -114,6 +114,20 @@ jobs:
           opencode debug config || true
           echo "::endgroup::"
 
+      # No agent runs here. opencode run does not fetch the paid models on its own: without this
+      # step it fails with "Model unavailable". opencode models, with the key, fetches the
+      # account's models and caches them for the next step.
+      - name: Load the model catalog
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          opencode models > "$RUNNER_TEMP/models.txt"
+          if ! grep -qxF "$MODEL" "$RUNNER_TEMP/models.txt"; then
+            echo "::error::model $MODEL is not available to this account"
+            exit 1
+          fi
+          echo "model $MODEL is available"
+
       - name: Run the implementer
         continue-on-error: true
         env:
