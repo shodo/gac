@@ -54,8 +54,8 @@ env:
   MODEL: ${{ inputs.model }}
   # Protected paths: the implementer must not change them (except the change's tasks.md).
   # GNUmakefile and makefile take precedence over Makefile, and go.work changes what is built:
-  # all of them could make the checks run something else.
-  PROTECTED: '^(openspec/|AGENTS\.md$|CLAUDE\.md$|(GNUmakefile|makefile|Makefile)$|go\.work(\.sum)?$|(^|.*/)\.gitattributes$|scripts/|\.github/|\.factory/|\.agents/)'
+  # all of them could make the checks run something else. .golangci.* configures the linter.
+  PROTECTED: '^(openspec/|AGENTS\.md$|CLAUDE\.md$|(GNUmakefile|makefile|Makefile)$|go\.work(\.sum)?$|(^|.*/)\.gitattributes$|(^|.*/)\.golangci\.(ya?ml|toml|json)$|scripts/|\.github/|\.factory/|\.agents/)'
 
 jobs:
   implement:

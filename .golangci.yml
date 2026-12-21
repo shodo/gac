@@ -1,0 +1,35 @@
+# golangci-lint configuration, run by `make lint` (part of `make check`).
+# The golangci-lint version is pinned in the Makefile (GOLANGCI_LINT).
+version: "2"
+
+run:
+  # Lint the service tests too, which are behind this build tag.
+  build-tags:
+    - servicetest
+
+linters:
+  # The standard set: errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+  enable:
+    - revive
+  settings:
+    revive:
+      # Only the rules listed here are enabled.
+      rules:
+        # No magic numbers: a literal with a meaning must be a named constant (AGENTS.md, Go
+        # style). 0 and 1 are allowed; a string literal is flagged from its third occurrence.
+        - name: add-constant
+          arguments:
+            - allowInts: "0,1"
+              allowFloats: "0.0,1.0"
+              allowStrs: '""'
+              maxLitCount: "3"
+  exclusions:
+    # Unchecked errors from Close, Flush, fmt.Print* and similar: the usual practice with defer.
+    presets:
+      - std-error-handling
+    rules:
+      # Test data may stay literal.
+      - path: _test\.go
+        linters:
+          - revive

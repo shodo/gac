@@ -12,7 +12,7 @@ it, they do not import it.
 
 | Command | What it runs | When |
 | --- | --- | --- |
-| `make check` | gofmt check, `go vet`, unit tests | Before every commit. Must pass. |
+| `make check` | gofmt check, `go vet`, golangci-lint (`.golangci.yml`), unit tests | Before every commit. Must pass. |
 | `make service-test` | Builds the gac Docker image, then runs the service tests against it and a real PostgreSQL started with Docker Compose (needs Docker with the Compose plugin) | Before declaring a change complete. |
 | `make check-branch-name` | Fails if the branch touches `openspec/changes/` and is not named `change/<name>` (compares with `origin/main`: run `git fetch` first) | Before opening a pull request. |
 
@@ -75,11 +75,20 @@ Object-oriented design, expressed in idiomatic Go:
   - create an interface for every struct, or interfaces with an `I` prefix;
   - create `Base*` types, or names such as `Manager`, `Helper`, `Util`, `Impl`.
 - Return errors, do not panic; wrap them with context (`fmt.Errorf("...: %w", err)`).
+- No magic numbers or strings: give every literal with a meaning a named constant
+  (`maxPartLength`, not `64`), declared next to the code that uses it. Constants use MixedCaps
+  like any Go name, never `SCREAMING_SNAKE_CASE`. Test data may stay literal. `make lint`
+  enforces this for numbers other than 0 and 1, and for strings repeated three times or more.
+- Do not weaken `.golangci.yml` or add `//nolint` to make a check pass: fix the code. If a rule
+  is wrong for a case, say so in the change's design.
 
 ## Dependencies
 
 Use only the Go standard library. A third-party module may be added only when the `design.md` of
 the current change introduces it explicitly and explains why the standard library is not enough.
+
+Development tools are not dependencies of gac: they run through `go run module@version`, pinned
+in the `Makefile`, and stay out of `go.mod`. Today this is only golangci-lint.
 
 ## Database
 
