@@ -215,12 +215,29 @@ jobs:
       # agent-written test runs, and redacted: artifacts of a public repository can be downloaded
       # by any signed-in user. Only the agent's last message, its step count and its cost.
       - name: Save the agent report
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
         run: |
           events="$RUNNER_TEMP/events.jsonl"
           redact() { sed -E 's/[A-Za-z0-9_-]{20,}/[redacted]/g'; }
           mkdir -p "$RUNNER_TEMP/report"
+          report="$RUNNER_TEMP/report/final-report.txt"
           jq -rs '[.[] | select(.type == "text") | .part.text] | last // ""' "$events" 2>/dev/null \
-            | redact > "$RUNNER_TEMP/report/final-report.txt" || true
+            > "$report" || true
+          # The redaction only catches long runs of token characters: a key split by spaces or
+          # punctuation would pass it. So the report is also checked against the key itself, raw,
+          # base64 and with everything but letters and digits removed, and dropped if it matches.
+          if [ -n "$OPENCODE_API_KEY" ]; then
+            alnum() { tr -cd 'A-Za-z0-9'; }
+            key_b64="$(printf '%s' "$OPENCODE_API_KEY" | base64 -w0)"
+            key_alnum="$(printf '%s' "$OPENCODE_API_KEY" | alnum)"
+            if grep -aqF -e "$OPENCODE_API_KEY" -e "$key_b64" "$report" \
+                || alnum < "$report" | grep -aqF "$key_alnum"; then
+              echo "::warning::the implementer's final report contains the API key: it is left out of the PR comment; rotate the key"
+              echo "[report left out: it contained the API key]" > "$report"
+            fi
+          fi
+          redact < "$report" > "$report.tmp" && mv "$report.tmp" "$report"
           jq -s '[.[] | select(.type == "step_finish") | .part] |
             {steps: length, cost_usd: (map(.cost // 0) | add // 0)}' "$events" \
             > "$RUNNER_TEMP/report/stats.json" 2>/dev/null \

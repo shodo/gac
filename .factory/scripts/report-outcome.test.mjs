@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  redact, cut, fence, parseStatus, countOpenTasks, failedStep, decideOutcome, renderComment,
+  redact, cut, fence, parseStats, logSafe, parseStatus, countOpenTasks, failedStep, decideOutcome, renderComment,
 } from './report-outcome.mjs';
 
 const base = {
@@ -136,4 +136,14 @@ test('comment without a report has no report section, and unknown values show as
   assert.match(body, /\| Commits pushed \| no \|/);
   assert.match(body, /\| Open tasks \| unknown \|/);
   assert.match(body, /\| Agent steps \| - \|/);
+});
+
+test('parseStats reads valid stats and turns anything else into empty stats', () => {
+  assert.deepEqual(parseStats('{"steps": 3, "cost_usd": 0.1}'), { steps: 3, cost_usd: 0.1 });
+  assert.deepEqual(parseStats('::error::not json'), {});
+  assert.deepEqual(parseStats('null'), {});
+});
+
+test('logSafe keeps an error message on one line without workflow command markers', () => {
+  assert.equal(logSafe('a\n::add-mask::x\r\nb'), 'a : :add-mask: :x b');
 });

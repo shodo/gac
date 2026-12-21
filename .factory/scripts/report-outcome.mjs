@@ -18,6 +18,7 @@ import { readFileSync, appendFileSync, existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 // Same rule as the workflow's redact(): any run of 20 or more token characters could be a key.
+// A second line of defence only: the implement job drops a report that contains the key itself.
 const LONG_TOKEN = /[A-Za-z0-9_-]{20,}/g;
 // The agent's final message is cut to its last lines and characters, so a runaway report cannot
 // flood the pull request.
@@ -173,10 +174,26 @@ async function github(path, token, init = {}) {
   return res.json();
 }
 
+// The stats come from the implement job, which ran agent code: unreadable stats count as an agent
+// that made no step. The parse error is not printed, since it can quote the file.
+export function parseStats(text) {
+  try {
+    const stats = JSON.parse(text);
+    return stats !== null && typeof stats === 'object' ? stats : {};
+  } catch {
+    return {};
+  }
+}
+
+// An error message made safe for the log: one line, no workflow command marker.
+export function logSafe(message) {
+  return String(message).replace(/[\r\n]+/g, ' ').replaceAll('::', ': :');
+}
+
 function readAgentReport(dir) {
   const statsFile = `${dir}/stats.json`;
   if (!existsSync(statsFile)) return { agentSteps: null, costUsd: null, report: '' };
-  const stats = JSON.parse(readFileSync(statsFile, 'utf8'));
+  const stats = parseStats(readFileSync(statsFile, 'utf8'));
   const reportFile = `${dir}/final-report.txt`;
   const report = existsSync(reportFile) ? readFileSync(reportFile, 'utf8') : '';
   const steps = Number.isInteger(stats.steps) && stats.steps >= 0 ? stats.steps : 0;
@@ -243,7 +260,7 @@ async function main() {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   main().catch((err) => {
-    console.log(`::error::reporting the outcome failed: ${err.message}`);
+    console.log(`::error::reporting the outcome failed: ${logSafe(err.message)}`);
     process.exit(1);
   });
 }
