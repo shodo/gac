@@ -32,12 +32,13 @@ test:
 image:
 	docker build --build-arg GO_VERSION=$(GO_VERSION) -t $(IMAGE) .
 
-## service-test: run the service tests against the gac image and PostgreSQL (needs Docker with Compose)
+## service-test: run the service tests against the gac image and PostgreSQL, and the adapter tests
+## against the same PostgreSQL (needs Docker with Compose)
 service-test: image
 	@$(REMOVE_TEST_CONTAINERS)
 	$(COMPOSE) up -d --wait
 	@status=0; \
-	GAC_SERVICE_TEST_IMAGE=$(IMAGE) go test -tags servicetest -count=1 ./service-tests/... || status=$$?; \
+	GAC_SERVICE_TEST_IMAGE=$(IMAGE) go test -tags servicetest -count=1 ./service-tests/... ./internal/authz/infra/postgres/... || status=$$?; \
 	$(REMOVE_TEST_CONTAINERS); \
 	$(COMPOSE) down -v; \
 	exit $$status
