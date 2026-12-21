@@ -4,10 +4,18 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
-const resourceURNPrefix = "urn:gac:"
+const (
+	resourceURNPrefix = "urn:gac:"
+	minPartLength     = 1
+	maxPartLength     = 64
+	partPatternText   = `^[A-Za-z0-9-]+$`
+)
+
+var partPattern = regexp.MustCompile(partPatternText)
 
 // ErrInvalidResourceURN is wrapped by every error raised while validating or parsing a resource
 // URN.
@@ -64,14 +72,10 @@ func (u ResourceURN) String() string {
 }
 
 func validatePart(part, value string) error {
-	if len(value) < 1 || len(value) > 64 {
-		return fmt.Errorf("%w: %s: must be 1 to 64 characters", ErrInvalidResourceURN, part)
+	if len(value) < minPartLength || len(value) > maxPartLength {
+		return fmt.Errorf("%w: %s: must be %d to %d characters", ErrInvalidResourceURN, part, minPartLength, maxPartLength)
 	}
-	for i := 0; i < len(value); i++ {
-		c := value[i]
-		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' {
-			continue
-		}
+	if !partPattern.MatchString(value) {
 		return fmt.Errorf("%w: %s: must contain only ASCII letters, digits and hyphens", ErrInvalidResourceURN, part)
 	}
 	return nil
