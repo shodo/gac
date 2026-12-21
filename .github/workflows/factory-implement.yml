@@ -94,12 +94,16 @@ jobs:
         run: |
           git config user.name "gac-factory-implementer"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Prompt and permissions come from the commit this workflow runs from ($GITHUB_SHA, on
+          # main), not from the change branch: the branch may predate them, and it is what the
+          # agent works on.
           # Permissions go in the global config directory, outside the workspace, read-only.
           mkdir -p "$HOME/.config/opencode"
-          cp .factory/opencode/implementer.jsonc "$HOME/.config/opencode/opencode.jsonc"
+          git show "$GITHUB_SHA:.factory/opencode/implementer.jsonc" > "$HOME/.config/opencode/opencode.jsonc"
           chmod 444 "$HOME/.config/opencode/opencode.jsonc"
           # The prompt, with the (validated) change name filled in.
-          sed "s/\${CHANGE}/$CHANGE/g" .factory/prompts/implementer.md > "$RUNNER_TEMP/prompt.md"
+          git show "$GITHUB_SHA:.factory/prompts/implementer.md" \
+            | sed "s/\${CHANGE}/$CHANGE/g" > "$RUNNER_TEMP/prompt.md"
           echo "::group::effective config"
           opencode debug config || true
           echo "::endgroup::"
