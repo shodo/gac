@@ -8,7 +8,11 @@
 #              changed, no API key in the diff, make check, make service-test and the
 #              branch-name check pass. Hands the new commits over as a git bundle artifact.
 #              This job runs agent-written code (the tests), so everything in it, including
-#              $GITHUB_ENV and the files on disk, is treated as untrusted.
+#              $GITHUB_ENV and the files on disk, is treated as untrusted. So is its log: agent
+#              code can print lines that GitHub reads as workflow commands (::error::,
+#              ::notice::, ::add-mask::, ...), making fake annotations or hiding parts of the
+#              log. They cannot change exit codes, secrets or the push job's checks: judge a run
+#              by the PR diff and checks, not by this job's annotations.
 #
 #   push       contents: write. Fresh checkout, no agent code run, git hooks disabled. Takes the
 #              bundle, checks again that it only fast-forwards the branch and changes no
