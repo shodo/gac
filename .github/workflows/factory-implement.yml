@@ -5,8 +5,8 @@
 #
 #   implement  contents: read, no token in the checkout. Runs OpenCode with the implementer
 #              prompt and permissions (.factory/), then checks the work: no protected file
-#              changed, no API key in the diff, make check, make service-test and the
-#              branch-name check pass. Hands the new commits over as a git bundle artifact.
+#              changed, no API key in the diff, the change passes openspec validate --strict,
+#              and make check, make service-test and the branch-name check pass. Hands the new commits over as a git bundle artifact.
 #              This job runs agent-written code (the tests), so everything in it, including
 #              $GITHUB_ENV and the files on disk, is treated as untrusted. So is its log: agent
 #              code can print lines that GitHub reads as workflow commands (::error::,
@@ -49,6 +49,8 @@ concurrency:
 
 env:
   OPENCODE_VERSION: 2.6.6
+  # The OpenSpec CLI used for the design locally, so that validation gives the same result.
+  OPENSPEC_VERSION: 2.3.0
   # Workflow inputs: passed as data, never interpolated into scripts.
   CHANGE: ${{ inputs.change }}
   MODEL: ${{ inputs.model }}
@@ -217,6 +219,17 @@ jobs:
             exit 1
           fi
           echo "no protected file changed"
+          # tasks.md is the one protected file the agent may change, and only its checkboxes:
+          # with every box reset, it must read exactly as before. openspec validate does not
+          # notice a tasks.md emptied of tasks, which would make the run look DONE.
+          tasks="openspec/changes/$CHANGE/tasks.md"
+          unbox() { sed -E 's/^([[:space:]]*- )\[[ xX]\]/\1[ ]/'; }
+          if ! git cat-file -e "HEAD:$tasks" 2>/dev/null \
+              || [ "$(git show "$BASE_SHA:$tasks" | unbox)" != "$(git show "HEAD:$tasks" | unbox)" ]; then
+            echo "::error::the implementer changed $tasks beyond ticking or unticking checkboxes"
+            exit 1
+          fi
+          echo "tasks.md: only checkboxes changed"
 
       # The key must not end up in the commits, which become public once pushed. This is only an
       # early failure: the tests below run agent code, so the push job checks the bundle again.
@@ -237,6 +250,16 @@ jobs:
             exit 1
           fi
           echo "API key not found in the diff"
+
+      # The agent cannot run the OpenSpec CLI (its permissions allow only make, go, gofmt, git),
+      # so the workflow validates the change itself: the agent may only tick tasks.md, and a
+      # broken checkbox line or task list must not reach the branch. Installed here, after the
+      # agent has run, and before any agent-written test runs.
+      - name: Install OpenSpec
+        run: npm install --global "@fission-ai/openspec@${OPENSPEC_VERSION}"
+
+      - name: openspec validate
+        run: openspec validate "$CHANGE" --type change --strict --no-interactive
 
       # -f Makefile: never a GNUmakefile or makefile the agent may have added.
       - name: make check
@@ -342,6 +365,13 @@ jobs:
           if [ -n "$bad$migrations" ]; then
             echo "::error::the bundle changes protected files:"
             printf '%s\n' $bad $migrations
+            exit 1
+          fi
+          tasks="openspec/changes/$CHANGE/tasks.md"
+          unbox() { sed -E 's/^([[:space:]]*- )\[[ xX]\]/\1[ ]/'; }
+          if ! git cat-file -e "refs/factory/work:$tasks" 2>/dev/null \
+              || [ "$(git show "$base:$tasks" | unbox)" != "$(git show "refs/factory/work:$tasks" | unbox)" ]; then
+            echo "::error::the bundle changes $tasks beyond ticking or unticking checkboxes"
             exit 1
           fi
           git log --oneline "$base..refs/factory/work"
