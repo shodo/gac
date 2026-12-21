@@ -59,6 +59,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    outputs:
+      has_commits: ${{ steps.bundle.outputs.has_commits }}
     steps:
       - name: Validate the change name
         run: |
@@ -133,7 +135,9 @@ jobs:
             echo '```'
             echo "### Errors"
             echo '```'
-            jq -r 'select(.type == "error") | (.error.type // "unknown")' "$events" || true
+            # Errors come from OpenCode or the provider. The message is printed redacted and cut.
+            jq -r 'select(.type == "error") | "\(.error.type // "unknown") (status \(.error.status // "-")): \(.error.data.message // .error.message // "" | tostring)"' "$events" \
+              | cut -c1-300 | redact || true
             echo '```'
             echo "### Tokens and cost"
             echo '```'
@@ -209,7 +213,11 @@ jobs:
           status="$(jq -r 'select(.type == "text") | .part.text' "$RUNNER_TEMP/events.jsonl" 2>/dev/null \
             | grep -Eo '^STATUS: (DONE|BLOCKED)' | tail -n 1 || true)"
           status="${status#STATUS: }"
-          if [ "$status" = "BLOCKED" ]; then
+          steps="$(jq -s '[.[] | select(.type == "step_finish")] | length' "$RUNNER_TEMP/events.jsonl" 2>/dev/null || echo 0)"
+          if [ "$steps" = "0" ]; then
+            outcome="FAILED: the implementer did not run (no model step). See the errors above."
+            echo "::error::$outcome"
+          elif [ "$status" = "BLOCKED" ]; then
             outcome="BLOCKED: the implementer needs an answer. Read the question in its final report above, update the change (design, specs or tasks) on $BRANCH, then run this workflow again."
             echo "::warning::$outcome"
           elif [ "$open" != "0" ]; then
@@ -224,10 +232,14 @@ jobs:
           printf '### Outcome\n\n%s\n' "$outcome" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Bundle the new commits
+        id: bundle
         run: |
           mkdir -p "$RUNNER_TEMP/out"
           if [ "$(git rev-parse HEAD)" != "$BASE_SHA" ]; then
             git bundle create "$RUNNER_TEMP/out/work.bundle" "$BASE_SHA..HEAD"
+            echo "has_commits=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no new commits: nothing to push"
           fi
 
       - name: Upload the bundle
@@ -238,8 +250,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 1
 
+  # Runs only if the implementer produced commits. The push job checks the bundle itself, so a
+  # forged output can only make it fail, not push something unchecked.
   push:
     needs: implement
+    if: needs.implement.outputs.has_commits == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
