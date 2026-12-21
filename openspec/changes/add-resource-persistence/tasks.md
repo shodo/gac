@@ -14,9 +14,9 @@ Tests are black-box (`<package>_test`) and named after the spec scenarios.
 
 ## 2. Resources table and adapter test setup
 
-- [ ] 2.1 Add `migrations/00002_create_resources.sql` as in design D2, extend
-  `migrations/migrations_test.go` to check that it is embedded, and state PostgreSQL 18 as the
-  minimum version in `README.md`; `make check` passes
+- [ ] 2.1 Add `migrations/00002_create_resources.sql` as in design D2, remove
+  `migrations/migrations_test.go` (design D7), and state PostgreSQL 18 as the minimum version in
+  `README.md`; `make check` passes
 - [x] 2.2 Add to the `service-test` target of the `Makefile` the package
   `./internal/authz/infra/postgres/...` (design D6), so that `make service-test` runs its
   `servicetest` adapter tests against the PostgreSQL of the service-test environment; until

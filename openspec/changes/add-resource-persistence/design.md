@@ -204,7 +204,9 @@ consumer needs one yet.
 No change to `cmd/gac` or the startup sequence. The existing `Migrate` step applies `00002` on the
 next start; the existing service test "Fresh database is migrated" already checks that every
 shipped migration is recorded once, so it covers `00002` without modification.
-`migrations/migrations_test.go` gains a check that `00002_create_resources.sql` is embedded.
+`migrations/migrations_test.go` is removed rather than extended: `//go:embed *.sql` embeds every
+migration by construction, and the adapter tests apply the real migrations and use the `resources`
+table, so a migration missing from the binary already fails them.
 
 ## Risks / Trade-offs
 
