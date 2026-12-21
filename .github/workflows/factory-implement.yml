@@ -8,7 +8,11 @@
 #              changed, no API key in the diff, make check, make service-test and the
 #              branch-name check pass. Hands the new commits over as a git bundle artifact.
 #              This job runs agent-written code (the tests), so everything in it, including
-#              $GITHUB_ENV and the files on disk, is treated as untrusted.
+#              $GITHUB_ENV and the files on disk, is treated as untrusted. So is its log: agent
+#              code can print lines that GitHub reads as workflow commands (::error::,
+#              ::notice::, ::add-mask::, ...), making fake annotations or hiding parts of the
+#              log. They cannot change exit codes, secrets or the push job's checks: judge a run
+#              by the PR diff and checks, not by this job's annotations.
 #
 #   push       contents: write. Fresh checkout, no agent code run, git hooks disabled. Takes the
 #              bundle, checks again that it only fast-forwards the branch and changes no
@@ -59,6 +63,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    outputs:
+      has_commits: ${{ steps.bundle.outputs.has_commits }}
     steps:
       - name: Validate the change name
         run: |
@@ -122,6 +128,10 @@ jobs:
         run: |
           events="$RUNNER_TEMP/events.jsonl"
           redact() { sed -E 's/[A-Za-z0-9_-]{20,}/[redacted]/g'; }
+          # Nothing printed below is read as a workflow command (::add-mask::, ::error::, ...):
+          # the agent's report could contain such lines.
+          stop="$(openssl rand -hex 16)"
+          echo "::stop-commands::$stop"
           {
             echo "## Implementer: $CHANGE"
             echo
@@ -133,7 +143,14 @@ jobs:
             echo '```'
             echo "### Errors"
             echo '```'
-            jq -r 'select(.type == "error") | (.error.type // "unknown")' "$events" || true
+            jq -r 'select(.type == "error") | "\(.error.type // "unknown") (status \(.error.status // "-"))"' "$events" || true
+            # The messages only when the agent never ran: then they come from OpenCode or the
+            # provider alone, with no agent text in them. Redacted before cutting, so that a cut
+            # cannot leave a short, unredacted piece of a key.
+            if [ "$(jq -s '[.[] | select(.type == "step_finish")] | length' "$events" 2>/dev/null || echo 0)" = "0" ]; then
+              jq -r 'select(.type == "error") | (.error.data.message // .error.message // "" | tostring)' "$events" \
+                | redact | cut -c1-300 || true
+            fi
             echo '```'
             echo "### Tokens and cost"
             echo '```'
@@ -149,6 +166,7 @@ jobs:
             jq -r 'select(.type == "text") | .part.text' "$events" | tail -n 40 | redact || true
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "::$stop::"
 
       - name: Commit work the agent left uncommitted
         run: |
@@ -209,7 +227,11 @@ jobs:
           status="$(jq -r 'select(.type == "text") | .part.text' "$RUNNER_TEMP/events.jsonl" 2>/dev/null \
             | grep -Eo '^STATUS: (DONE|BLOCKED)' | tail -n 1 || true)"
           status="${status#STATUS: }"
-          if [ "$status" = "BLOCKED" ]; then
+          steps="$(jq -s '[.[] | select(.type == "step_finish")] | length' "$RUNNER_TEMP/events.jsonl" 2>/dev/null || echo 0)"
+          if [ "$steps" = "0" ]; then
+            outcome="FAILED: the implementer did not run (no model step). See the errors above."
+            echo "::error::$outcome"
+          elif [ "$status" = "BLOCKED" ]; then
             outcome="BLOCKED: the implementer needs an answer. Read the question in its final report above, update the change (design, specs or tasks) on $BRANCH, then run this workflow again."
             echo "::warning::$outcome"
           elif [ "$open" != "0" ]; then
@@ -224,10 +246,14 @@ jobs:
           printf '### Outcome\n\n%s\n' "$outcome" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Bundle the new commits
+        id: bundle
         run: |
           mkdir -p "$RUNNER_TEMP/out"
           if [ "$(git rev-parse HEAD)" != "$BASE_SHA" ]; then
             git bundle create "$RUNNER_TEMP/out/work.bundle" "$BASE_SHA..HEAD"
+            echo "has_commits=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no new commits: nothing to push"
           fi
 
       - name: Upload the bundle
@@ -238,8 +264,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 1
 
+  # Runs only if the implementer produced commits. The push job checks the bundle itself, so a
+  # forged output can only make it fail, not push something unchecked.
   push:
     needs: implement
+    if: needs.implement.outputs.has_commits == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
