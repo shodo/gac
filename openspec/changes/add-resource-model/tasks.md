@@ -24,7 +24,7 @@ Requirements are in `specs/resources/spec.md`; types, signatures and error forma
 
 ## 2. Resource entity
 
-- [ ] 2.1 Implement `Resource`, `NewResource(urn)` and `URN()` as in design D5, rejecting the zero
+- [x] 2.1 Implement `Resource`, `NewResource(urn)` and `URN()` as in design D5, rejecting the zero
   `ResourceURN` with an error wrapping `ErrInvalidResourceURN`; verify with unit tests for
   "Resource is created from a URN" and "Resource without a URN is rejected"; `make check` passes
 
