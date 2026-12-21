@@ -5,7 +5,7 @@ Tests are black-box (`<package>_test`) and named after the spec scenarios.
 
 ## 1. Resource repository port
 
-- [ ] 1.1 Add `internal/authz/domain/resource_repository.go` with the `ResourceRepository`
+- [x] 1.1 Add `internal/authz/domain/resource_repository.go` with the `ResourceRepository`
   interface and the sentinels `ErrResourceNotFound` and `ErrResourceAlreadyExists` (design D1);
   verify with a unit test for "Errors are told apart" in `resource_repository_test.go` (the three
   sentinels, bare and wrapped with `fmt.Errorf("...: %w")`, do not match one another with
