@@ -58,7 +58,7 @@ Tests are black-box (`<package>_test`) and named after the spec scenarios.
 
 ## 4. Final verification
 
-- [ ] 4.1 Run `make check`, `make service-test`, `git fetch && make check-branch-name` and
+- [x] 4.1 Run `make check`, `make service-test`, `git fetch && make check-branch-name` and
   `openspec validate add-resource-persistence --strict`; all pass. Check that every scenario in
   `specs/resources/spec.md` has a test named after it, that the existing service test "Fresh
   database is migrated" records `00002` as applied (design D7), that `internal/authz/domain`
