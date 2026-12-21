@@ -121,9 +121,21 @@ jobs:
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
         run: |
-          opencode models > "$RUNNER_TEMP/models.txt"
+          # Both streams are kept, since the list may come on either. They are matched as they
+          # are (after removing colour codes and surrounding spaces), and printed only redacted:
+          # stderr could carry error details. Model names are not secret.
+          redact() { sed -E 's/[A-Za-z0-9_-]{20,}/[redacted]/g'; }
+          opencode models > "$RUNNER_TEMP/models.out" 2> "$RUNNER_TEMP/models.err" || true
+          cat "$RUNNER_TEMP/models.out" "$RUNNER_TEMP/models.err" \
+            | sed -E 's/\x1b\[[0-9;]*m//g; s/^[[:space:]]+//; s/[[:space:]]+$//' > "$RUNNER_TEMP/models.txt"
+          echo "::group::models available to this account (redacted)"
+          redact < "$RUNNER_TEMP/models.txt" | cut -c1-200
+          echo "::endgroup::"
           if ! grep -qxF "$MODEL" "$RUNNER_TEMP/models.txt"; then
             echo "::error::model $MODEL is not available to this account"
+            echo "lines mentioning it, redacted, with hidden characters shown:"
+            cat "$RUNNER_TEMP/models.out" "$RUNNER_TEMP/models.err" | grep -F "${MODEL#*/}" \
+              | redact | cut -c1-200 | cat -A || echo "(none)"
             exit 1
           fi
           echo "model $MODEL is available"
