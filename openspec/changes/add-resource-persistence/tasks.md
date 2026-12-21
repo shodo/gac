@@ -40,19 +40,19 @@ Tests are black-box (`<package>_test`) and named after the spec scenarios.
 
 ## 3. PostgreSQL resource repository
 
-- [ ] 3.1 Add `ResourceRepository` and `NewResourceRepository` in
+- [x] 3.1 Add `ResourceRepository` and `NewResourceRepository` in
   `internal/authz/infra/postgres/resource_repository.go`, with the compile-time check against
   `domain.ResourceRepository` and the guards of design D4 (nil pool, nil resource, zero URN);
   verify with unit tests (no tag, no database: the pool is created with `pgxpool.New` on an unused
   address and never queried) that each guard returns an error, wrapping `ErrInvalidResourceURN`
   for the zero URN; `make check` passes
-- [ ] 3.2 Implement `Add` and `Get` (design D4: `ON CONFLICT DO NOTHING`, `pgx.ErrNoRows` mapping,
+- [x] 3.2 Implement `Add` and `Get` (design D4: `ON CONFLICT DO NOTHING`, `pgx.ErrNoRows` mapping,
   URN rebuilt with `NewResourceURN`); verify with `servicetest` tests for "Added resource can be
   retrieved", "Adding a stored URN is rejected", "Concurrent adds of the same URN", "URNs
   differing only in case are distinct resources", "Parts of maximum length are stored", "Unknown
   URN is not found", "Only the requested resource is returned" and "Database failure is not
   reported as not found" (closed pool); `make service-test` and `make check` pass
-- [ ] 3.3 Implement `Delete` (design D4: zero rows affected → `ErrResourceNotFound`); verify with
+- [x] 3.3 Implement `Delete` (design D4: zero rows affected → `ErrResourceNotFound`); verify with
   `servicetest` tests for "Deleted resource is no longer found", "Deleting an unknown URN is
   rejected" and "Deleted resource can be added again"; `make service-test` and `make check` pass
 
