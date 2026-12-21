@@ -19,6 +19,11 @@
 #              pushes with a token of the factory-implementer GitHub App. GITHUB_TOKEN stays
 #              read-only: a push made with it starts the CI only after a maintainer approves.
 #
+#   report     Always runs, after the other two. Comments the outcome (DONE, BLOCKED with the
+#              implementer's question, INCOMPLETE, a failed check, ...) on the change's pull
+#              request as the factory-implementer App, so it shows up in GitHub notifications.
+#              Runs no agent code: .factory/scripts/report-outcome.mjs, from main.
+#
 # The agent has the model API key, so its raw events are never printed: the job summary shows
 # tools, errors, tokens, cost and its final report with long tokens redacted.
 name: Factory implement
@@ -206,6 +211,28 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
           echo "::$stop::"
 
+      # For the report job, which comments the outcome on the pull request. Saved now, before any
+      # agent-written test runs, and redacted: artifacts of a public repository can be downloaded
+      # by any signed-in user. Only the agent's last message, its step count and its cost.
+      - name: Save the agent report
+        run: |
+          events="$RUNNER_TEMP/events.jsonl"
+          redact() { sed -E 's/[A-Za-z0-9_-]{20,}/[redacted]/g'; }
+          mkdir -p "$RUNNER_TEMP/report"
+          jq -rs '[.[] | select(.type == "text") | .part.text] | last // ""' "$events" 2>/dev/null \
+            | redact > "$RUNNER_TEMP/report/final-report.txt" || true
+          jq -s '[.[] | select(.type == "step_finish") | .part] |
+            {steps: length, cost_usd: (map(.cost // 0) | add // 0)}' "$events" \
+            > "$RUNNER_TEMP/report/stats.json" 2>/dev/null \
+            || echo '{"steps": 0, "cost_usd": 0}' > "$RUNNER_TEMP/report/stats.json"
+
+      - name: Upload the agent report
+        uses: actions/upload-artifact@v7
+        with:
+          name: implementer-report
+          path: ${{ runner.temp }}/report/
+          retention-days: 1
+
       - name: Commit work the agent left uncommitted
         run: |
           if [ -n "$(git status --porcelain)" ]; then
@@ -278,31 +305,6 @@ jobs:
 
       - name: make check-branch-name
         run: scripts/check-branch-name.sh "$BRANCH" origin/main
-
-      # What to do next. Fase 1 has no loop yet: a human reruns the workflow or answers the agent.
-      - name: Report the outcome
-        run: |
-          open="$(grep -c '^\s*- \[ \]' "openspec/changes/$CHANGE/tasks.md" || true)"
-          status="$(jq -r 'select(.type == "text") | .part.text' "$RUNNER_TEMP/events.jsonl" 2>/dev/null \
-            | grep -Eo '^STATUS: (DONE|BLOCKED)' | tail -n 1 || true)"
-          status="${status#STATUS: }"
-          steps="$(jq -s '[.[] | select(.type == "step_finish")] | length' "$RUNNER_TEMP/events.jsonl" 2>/dev/null || echo 0)"
-          if [ "$steps" = "0" ]; then
-            outcome="FAILED: the implementer did not run (no model step). See the errors above."
-            echo "::error::$outcome"
-          elif [ "$status" = "BLOCKED" ]; then
-            outcome="BLOCKED: the implementer needs an answer. Read the question in its final report above, update the change (design, specs or tasks) on $BRANCH, then run this workflow again."
-            echo "::warning::$outcome"
-          elif [ "$open" != "0" ]; then
-            outcome="INCOMPLETE: $open open tasks and the implementer did not report itself blocked. Run this workflow again: it picks up from the first open task."
-            echo "::warning::$outcome"
-          elif [ "$status" != "DONE" ]; then
-            outcome="UNCLEAR: every task is ticked, but the implementer did not report STATUS: DONE. Read its final report above before going on."
-            echo "::warning::$outcome"
-          else
-            outcome="DONE: every task is ticked and every check passed."
-          fi
-          printf '### Outcome\n\n%s\n' "$outcome" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Bundle the new commits
         id: bundle
@@ -434,3 +436,58 @@ jobs:
               -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
               push origin "refs/factory/work:refs/heads/$BRANCH"
           echo "pushed as $APP_SLUG[bot]"
+
+  # Always runs, whatever happened before: the outcome must reach the pull request also when the
+  # run failed or produced no commits. No agent code runs here, and the agent's report is only
+  # read as data (see the script's header).
+  report:
+    needs: [implement, push]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # The implement job's step results, to name the check that failed.
+      actions: read
+    steps:
+      - name: Validate the change name
+        run: printf '%s' "$CHANGE" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$'
+
+      # The workflow's own commit (main), never the change branch.
+      - name: Checkout the factory scripts
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .factory/scripts
+
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # Missing when the implement job failed before the agent ran: the script reports that.
+      - name: Download the agent report
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: implementer-report
+          path: ${{ runner.temp }}/report
+
+      # Limited to commenting on pull requests (no contents: write), revoked when the job ends.
+      - name: Create the factory-implementer token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.FACTORY_IMPLEMENTER_APP_ID }}
+          private-key: ${{ secrets.FACTORY_IMPLEMENTER_PRIVATE_KEY }}
+          permission-pull-requests: write
+
+      - name: Comment the outcome on the pull request
+        env:
+          READ_TOKEN: ${{ github.token }}
+          WRITE_TOKEN: ${{ steps.app-token.outputs.token }}
+          IMPLEMENT_RESULT: ${{ needs.implement.result }}
+          PUSH_RESULT: ${{ needs.push.result }}
+          REPORT_DIR: ${{ runner.temp }}/report
+        run: node .factory/scripts/report-outcome.mjs
