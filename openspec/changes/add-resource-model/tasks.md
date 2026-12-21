@@ -5,7 +5,7 @@ Requirements are in `specs/resources/spec.md`; types, signatures and error forma
 
 ## 1. Resource URN value object
 
-- [ ] 1.1 Create `internal/authz/domain` (package doc comment) with `ResourceURN`,
+- [x] 1.1 Create `internal/authz/domain` (package doc comment) with `ResourceURN`,
   `NewResourceURN`, the accessors `Tenant()`, `Type()`, `ID()` and `ErrInvalidResourceURN`, with
   the part rules and error format of design D3; verify with unit tests for "Valid parts are
   accepted", "Parts of maximum length are accepted", "Unknown tenant and type are accepted",
@@ -13,11 +13,11 @@ Requirements are in `specs/resources/spec.md`; types, signatures and error forma
   character is rejected" and "First invalid part is named" (each error matches
   `ErrInvalidResourceURN` with `errors.Is` and names the part); `go test ./internal/authz/...`
   passes
-- [ ] 1.2 Verify value equality (design D2): unit tests for "Same parts are equal", "Different
+- [x] 1.2 Verify value equality (design D2): unit tests for "Same parts are equal", "Different
   part is not equal" and "Case matters", comparing with `==`; `go test ./internal/authz/...` passes
-- [ ] 1.3 Implement `ResourceURN.String()` returning `urn:gac:<tenant>:<type>:<id>`; verify with a
+- [x] 1.3 Implement `ResourceURN.String()` returning `urn:gac:<tenant>:<type>:<id>`; verify with a
   unit test for "Canonical text form"; `go test ./internal/authz/...` passes
-- [ ] 1.4 Implement `ParseResourceURN` as in design D4; verify with unit tests for "Valid text is
+- [x] 1.4 Implement `ParseResourceURN` as in design D4; verify with unit tests for "Valid text is
   parsed", "Round trip", "Wrong prefix is rejected", "Missing part is rejected", "Empty part is
   rejected when parsing", "Extra segment is rejected" and "Invalid part is rejected when parsing"
   (errors match `ErrInvalidResourceURN` and name the element); `make check` passes
