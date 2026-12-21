@@ -56,11 +56,22 @@ var (
   `Save`: it never updates, and a duplicate is an error, which matches the coming
   `PUT`-creates semantics and keeps "already exists" meaningful.
 - `context` is standard library, so the domain stays free of infrastructure imports.
-- Two sentinel errors, distinct from `ErrInvalidResourceURN`. Implementations wrap them with
-  context (`fmt.Errorf("adding resource %s: %w", urn, domain.ErrResourceAlreadyExists)`); callers
-  use `errors.Is`. Any other failure (connection, timeout) is returned wrapped but without either
-  sentinel. Alternative considered: one `ErrResourceStorage` type with a kind field; rejected as
-  heavier than the two outcomes callers need to branch on.
+- Two sentinel errors, distinct from `ErrInvalidResourceURN`; callers use `errors.Is`. Any other
+  failure (connection, timeout) is returned wrapped but without either sentinel. Alternative
+  considered: one `ErrResourceStorage` type with a kind field; rejected as heavier than the two
+  outcomes callers need to branch on.
+- Every error returned by `Add`, `Get` and `Delete` names the operation and the resource URN in
+  canonical form, wrapping the sentinel or the underlying error:
+  - `adding resource urn:gac:acme:document:42: resource already exists`
+  - `getting resource urn:gac:acme:document:404: resource not found`
+  - `deleting resource urn:gac:acme:document:404: resource not found`
+
+  The URN is safe to log: it has already been validated, unlike the raw input of an invalid URN,
+  which is never echoed. The URN is in the message only, not in a field. Alternative
+  considered: typed errors (`ResourceNotFoundError` with a `URN()` method, matching the sentinel
+  through `errors.Is`) read with `errors.As`; rejected for now because every caller already knows
+  the URN it passed. It can be added later without breaking callers, as long as the typed error
+  still matches the sentinel.
 - The interface lives in `domain`, as `AGENTS.md` requires for repositories, even though its
   only consumer (the app service) does not exist yet.
 
