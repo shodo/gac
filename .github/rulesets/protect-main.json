@@ -26,7 +26,8 @@
         "required_status_checks": [
           { "context": "check" },
           { "context": "service-test" },
-          { "context": "check-branch-name" }
+          { "context": "check-branch-name" },
+          { "context": "factory-scripts" }
         ]
       }
     }
