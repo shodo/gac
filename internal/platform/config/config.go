@@ -16,6 +16,12 @@ const (
 // DefaultHTTPPort is used when GAC_HTTP_PORT is unset or empty.
 const DefaultHTTPPort = 8080
 
+// Valid TCP port range for GAC_HTTP_PORT.
+const (
+	minHTTPPort = 1
+	maxHTTPPort = 65535
+)
+
 // Config is gac's validated runtime configuration. It is a value object: build it with Load.
 type Config struct {
 	httpPort    int
@@ -45,12 +51,12 @@ func httpPort(lookup func(string) (string, bool)) (int, error) {
 	if err != nil {
 		var numErr *strconv.NumError
 		if errors.As(err, &numErr) && errors.Is(numErr.Err, strconv.ErrRange) {
-			return 0, fmt.Errorf("%s must be between 1 and 65535, got %q", EnvHTTPPort, raw)
+			return 0, fmt.Errorf("%s must be between %d and %d, got %q", EnvHTTPPort, minHTTPPort, maxHTTPPort, raw)
 		}
 		return 0, fmt.Errorf("%s must be an integer, got %q", EnvHTTPPort, raw)
 	}
-	if port < 1 || port > 65535 {
-		return 0, fmt.Errorf("%s must be between 1 and 65535, got %d", EnvHTTPPort, port)
+	if port < minHTTPPort || port > maxHTTPPort {
+		return 0, fmt.Errorf("%s must be between %d and %d, got %d", EnvHTTPPort, minHTTPPort, maxHTTPPort, port)
 	}
 	return port, nil
 }
