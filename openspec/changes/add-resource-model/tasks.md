@@ -30,7 +30,7 @@ Requirements are in `specs/resources/spec.md`; types, signatures and error forma
 
 ## 3. Final verification
 
-- [ ] 3.1 Run `make check`, `make service-test` (unchanged suite, must still pass),
+- [x] 3.1 Run `make check`, `make service-test` (unchanged suite, must still pass),
   `git fetch && make check-branch-name` and `openspec validate add-resource-model --strict`; all
   pass. Check that every scenario in `specs/resources/spec.md` has a test named after it, and that
   `internal/authz/domain` imports only standard library packages (`go list -deps`)
