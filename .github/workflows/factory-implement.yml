@@ -124,6 +124,10 @@ jobs:
         run: |
           events="$RUNNER_TEMP/events.jsonl"
           redact() { sed -E 's/[A-Za-z0-9_-]{20,}/[redacted]/g'; }
+          # Nothing printed below is read as a workflow command (::add-mask::, ::error::, ...):
+          # the agent's report could contain such lines.
+          stop="$(openssl rand -hex 16)"
+          echo "::stop-commands::$stop"
           {
             echo "## Implementer: $CHANGE"
             echo
@@ -135,9 +139,14 @@ jobs:
             echo '```'
             echo "### Errors"
             echo '```'
-            # Errors come from OpenCode or the provider. The message is printed redacted and cut.
-            jq -r 'select(.type == "error") | "\(.error.type // "unknown") (status \(.error.status // "-")): \(.error.data.message // .error.message // "" | tostring)"' "$events" \
-              | cut -c1-300 | redact || true
+            jq -r 'select(.type == "error") | "\(.error.type // "unknown") (status \(.error.status // "-"))"' "$events" || true
+            # The messages only when the agent never ran: then they come from OpenCode or the
+            # provider alone, with no agent text in them. Redacted before cutting, so that a cut
+            # cannot leave a short, unredacted piece of a key.
+            if [ "$(jq -s '[.[] | select(.type == "step_finish")] | length' "$events" 2>/dev/null || echo 0)" = "0" ]; then
+              jq -r 'select(.type == "error") | (.error.data.message // .error.message // "" | tostring)' "$events" \
+                | redact | cut -c1-300 || true
+            fi
             echo '```'
             echo "### Tokens and cost"
             echo '```'
@@ -153,6 +162,7 @@ jobs:
             jq -r 'select(.type == "text") | .part.text' "$events" | tail -n 40 | redact || true
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "::$stop::"
 
       - name: Commit work the agent left uncommitted
         run: |
