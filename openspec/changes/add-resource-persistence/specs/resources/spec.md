@@ -67,21 +67,34 @@ error.
 - **WHEN** the resource `urn:gac:acme:document:42` is added
 - **THEN** it succeeds
 
-### Requirement: Storage errors are distinct
-The "resource not found" and "resource already exists" errors SHALL be distinguishable from each
-other, from an invalid resource URN error and from any other storage failure, such as an
-unreachable database.
+### Requirement: Every storage failure has exactly one kind
+When adding, getting or deleting a resource fails, gac SHALL report exactly one of these kinds of
+error:
 
-#### Scenario: Errors are told apart
-- **WHEN** a caller receives a "resource not found" error
-- **THEN** it does not match "resource already exists" nor "invalid resource URN", and the
-  reverse holds for a "resource already exists" error
+- "invalid resource URN": the given resource URN is not valid;
+- "resource not found": no resource with the given URN is stored;
+- "resource already exists": a resource with the given URN is already stored;
+- "other failure": anything else, such as an unreachable database.
+
+An error of one kind SHALL NOT also be recognisable as another kind.
+
+#### Scenario: Errors are not mixed
+- **GIVEN** only the resource `urn:gac:acme:document:42` is stored
+- **WHEN** an operation fails as in the table
+- **THEN** its error is of the listed kind and of no other kind
+
+| Operation | Kind |
+| --- | --- |
+| get `urn:gac:acme:document:404` | resource not found |
+| delete `urn:gac:acme:document:404` | resource not found |
+| add `urn:gac:acme:document:42` | resource already exists |
+| get, delete or add with an empty URN | invalid resource URN |
 
 #### Scenario: Database failure is not reported as not found
 - **GIVEN** the database cannot be reached
 - **WHEN** a resource is requested
-- **THEN** it fails with an error that is neither "resource not found" nor "resource already
-  exists"
+- **THEN** it fails with an error that is neither "resource not found", nor "resource already
+  exists", nor "invalid resource URN"
 
 ### Requirement: Stored resource data obeys the URN limits
 The database SHALL store the tenant, type and id of a resource separately and SHALL refuse a
