@@ -70,6 +70,42 @@ docker compose -f service-tests/compose.yaml down -v
 | `GET /health/live` | `200 {"status":"ok"}` while the process serves requests |
 | `GET /health/ready` | `200 {"status":"ok","checks":{"database":"ok"}}` when PostgreSQL answers within 2 seconds, `503 {"status":"unavailable","checks":{"database":"unavailable"}}` otherwise |
 
+### Resource endpoints
+
+| Endpoint | Answer |
+| --- | --- |
+| `GET /api/v1/resources/{tenant}/{type}/{id}` | `200` with the resource representation, `404 {"error":"resource not found"}` when no resource has that URN, `400 {"error":"invalid resource URN"}` when a part is not a valid URN part |
+| `GET /api/v1/resources` | `200` with one page of resources in URN order |
+
+The resource endpoints accept only `GET` and `HEAD`; any other method answers
+`405 {"error":"method not allowed"}` with `Allow: GET, HEAD`. Unknown paths under `/api/v1/`
+answer `404 {"error":"not found"}`. Unexpected failures, such as an unreachable database, answer
+`500 {"error":"internal error"}` without exposing the cause. The endpoints are open to every
+caller for now: no credentials are required and any sent are ignored.
+
+A resource is represented as:
+
+```json
+{"urn":"urn:gac:acme:document:Q3-report","tenant":"acme","type":"document","id":"Q3-report"}
+```
+
+Listing answers one numbered page at a time, in URN order, with the number of resources stored:
+
+```json
+{"resources":[{"urn":"urn:gac:acme:document:1","tenant":"acme","type":"document","id":"1"}],"page":1,"page_size":100,"total_count":1}
+```
+
+| Query parameter | Default | Range | Meaning |
+| --- | --- | --- | --- |
+| `page` | `1` | 1–1000000 | 1-based page number |
+| `page_size` | `100` | 1–1000 | Resources per page |
+
+`page` and `page_size` are echoed in the response with `total_count`, the number of resources
+stored. A page after the last one is `200` with an empty `resources` array. An invalid `page`
+answers `400 {"error":"invalid page"}`; an invalid `page_size` answers
+`400 {"error":"invalid page size"}`. Both endpoints accept no filter; other query parameters are
+ignored.
+
 ### Service tests
 
 The service tests build the gac Docker image and test it from outside: each test starts its own

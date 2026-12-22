@@ -77,17 +77,17 @@ sections used by the existing adapter tests.
 
 ## 5. Wiring, service tests and documentation
 
-- [ ] 5.1 Wire the repository, `GetResource`, `ListResources` and `ResourceHandler` in `cmd/gac`
+- [x] 5.1 Wire the repository, `GetResource`, `ListResources` and `ResourceHandler` in `cmd/gac`
   (design D7) and update the package comment of `cmd/gac/main.go` if it lists the endpoints; `make check` passes
-- [ ] 5.2 Extend `service-tests/harness_test.go` with `execSQL` taking bound arguments,
+- [x] 5.2 Extend `service-tests/harness_test.go` with `execSQL` taking bound arguments,
   `insertResource(t, db, tenant, type, id)` and `do(t, method, path)` returning status, headers
   and body (design D8); existing service tests still pass under `make service-test`
-- [ ] 5.3 Add `service-tests/resources_test.go` with service tests for a get-by-URN happy path,
+- [x] 5.3 Add `service-tests/resources_test.go` with service tests for a get-by-URN happy path,
   "Resources are listed in URN order", "Path parts are case-sensitive", "Walking every page lists
   every resource once", "Path with a missing segment is not found" (proves the catch-all is wired)
   and "Database failure is reported as an internal error" (database dropped; the container's
   stderr has an error entry); `make service-test` passes
-- [ ] 5.4 Add a "Resource endpoints" section to `README.md` next to "Health endpoints": both
+- [x] 5.4 Add a "Resource endpoints" section to `README.md` next to "Health endpoints": both
   routes, the resource representation, `page` (default 1, 1–1000000), `page_size` (default 100,
   1–1000) and `total_count`, the error bodies with their status codes, and that the endpoints are open to every caller for
   now; verify that the documented examples match the service tests' expectations
