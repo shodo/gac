@@ -20,7 +20,11 @@ A change is complete only when every command above passes.
 
 ## Workflow
 
-- Every change starts as an OpenSpec change in `openspec/changes/<name>/` (proposal, design, specs, tasks).
+- Every change to the specs starts as an OpenSpec change in `openspec/changes/<name>/`
+  (proposal, design, specs, tasks).
+- A technical change that does not change the specs is a refactoring: it goes on a
+  `refactor/<name>` branch with its own pull request, without an OpenSpec change. If it needs a
+  service test to change, it does change the specs: make it an OpenSpec change.
 - Every change lives on its own branch named `change/<name>`, with the same `<name>` as its
   directory in `openspec/changes/`. Create the branch before writing the proposal. One change per
   branch, one pull request per branch. CI rejects pull requests that touch `openspec/changes/`
@@ -132,7 +136,8 @@ The test pyramid has three levels:
   (for example `internal/<context>/infra/postgres/*_db_test.go`), behind the `servicetest` build
   tag so that `make check` never compiles them. They use the PostgreSQL of the service-test
   environment, create a fresh database per test, apply the real migrations to it and drop it at
-  the end. `make service-test` runs them; add each adapter package to its `go test` line.
+  the end. `make service-test` runs every package under `internal/<context>/infra/` with that
+  tag, so a new adapter needs no change to the `Makefile`.
 - **Service tests**: in `service-tests/`. They test gac as it is deployed, from outside: they build
   the gac Docker image, start containers from it against a real PostgreSQL run by Docker Compose,
   and observe them only through their public endpoints, plus exit code, logs and signals through
@@ -143,3 +148,16 @@ The test pyramid has three levels:
 
 Every scenario in a change's specs is covered by at least one test, at the lowest level that can
 verify it. Name the test after the scenario.
+
+Every test:
+
+- reads in three parts, each marked with a comment: `// Setup` (inputs, fakes), `// SUT` (the
+  one call to the code under test) and `// Assert` (the checks). Leave out a part only when it is
+  empty. A comment above the test says what it verifies and why. In a table-driven test the
+  comments go in the loop body;
+- tests gac's code, not Go: never write a test that only checks a guarantee of the language or
+  the standard library (for example that two `errors.New` sentinels do not match with
+  `errors.Is`).
+
+For every `*app.Error` a use case can return, a test checks that its public message does not
+contain the value received.
