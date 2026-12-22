@@ -61,6 +61,24 @@ func TestErrorUnwrapMatchesTheCause(t *testing.T) {
 	}
 }
 
+// TestNewErrorAcceptsKindAlreadyExists verifies NewError accepts the already-exists kind, so
+// use cases can report a stored URN as an actionable error.
+func TestNewErrorAcceptsKindAlreadyExists(t *testing.T) {
+	// SUT
+	appErr, err := app.NewError(app.KindAlreadyExists, "resource already exists", nil)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("NewError: %v", err)
+	}
+	if appErr.Kind() != app.KindAlreadyExists {
+		t.Errorf("Kind() = %v, want %v", appErr.Kind(), app.KindAlreadyExists)
+	}
+	if got := appErr.Message(); got != "resource already exists" {
+		t.Errorf("Message() = %q, want %q", got, "resource already exists")
+	}
+}
+
 // TestErrorIsFoundThroughWrapping verifies errors.As finds an *app.Error wrapped with context.
 func TestErrorIsFoundThroughWrapping(t *testing.T) {
 	// Setup

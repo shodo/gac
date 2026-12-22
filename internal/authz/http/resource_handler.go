@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -14,13 +15,17 @@ import (
 )
 
 const (
-	allowedMethods      = "GET, HEAD"
-	pageQueryParam      = "page"
-	pageSizeQueryParam  = "page_size"
-	errorLogAttr        = "error"
-	internalErrorMsg    = "internal error"
-	methodNotAllowedMsg = "method not allowed"
-	notFoundMsg         = "not found"
+	listPathMethods        = "GET, HEAD, POST"
+	resourcePathMethods    = "GET, HEAD, DELETE"
+	maxCreateBodyBytes     = 4096
+	pageQueryParam         = "page"
+	pageSizeQueryParam     = "page_size"
+	errorLogAttr           = "error"
+	internalErrorMsg       = "internal error"
+	methodNotAllowedMsg    = "method not allowed"
+	notFoundMsg            = "not found"
+	invalidRequestBodyMsg  = "invalid request body"
+	requestBodyTooLargeMsg = "request body too large"
 )
 
 // resourceGetter is the get-resource use case the handler calls.
@@ -33,26 +38,48 @@ type resourceLister interface {
 	Execute(ctx context.Context, query app.ListResourcesQuery) (app.ListResourcesResult, error)
 }
 
-// ResourceHandler serves the resource endpoints.
-type ResourceHandler struct {
-	getter resourceGetter
-	lister resourceLister
-	logger *slog.Logger
+// resourceAdder is the add-resource use case the handler calls.
+type resourceAdder interface {
+	Execute(ctx context.Context, command app.AddResourceCommand) (*domain.Resource, error)
 }
 
-// NewResourceHandler builds the resource endpoints on top of the get and list use cases.
-func NewResourceHandler(getter resourceGetter, lister resourceLister, logger *slog.Logger) *ResourceHandler {
-	return &ResourceHandler{getter: getter, lister: lister, logger: logger}
+// resourceDeleter is the delete-resource use case the handler calls.
+type resourceDeleter interface {
+	Execute(ctx context.Context, command app.DeleteResourceCommand) error
+}
+
+// ResourceHandler serves the resource endpoints.
+type ResourceHandler struct {
+	getter  resourceGetter
+	lister  resourceLister
+	adder   resourceAdder
+	deleter resourceDeleter
+	logger  *slog.Logger
+}
+
+// NewResourceHandler builds the resource endpoints on top of the get, list, add and delete use
+// cases.
+func NewResourceHandler(getter resourceGetter, lister resourceLister, adder resourceAdder,
+	deleter resourceDeleter, logger *slog.Logger) *ResourceHandler {
+	return &ResourceHandler{getter: getter, lister: lister, adder: adder, deleter: deleter, logger: logger}
 }
 
 // Register adds the resource routes to mux, along with JSON fallbacks for wrong methods and
 // unknown API paths.
 func (h *ResourceHandler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/resources", h.list)
+	mux.HandleFunc("POST /api/v1/resources", h.create)
 	mux.HandleFunc("GET /api/v1/resources/{tenant}/{type}/{id}", h.get)
-	mux.HandleFunc("/api/v1/resources", h.methodNotAllowed)
-	mux.HandleFunc("/api/v1/resources/{tenant}/{type}/{id}", h.methodNotAllowed)
+	mux.HandleFunc("DELETE /api/v1/resources/{tenant}/{type}/{id}", h.delete)
+	mux.HandleFunc("/api/v1/resources", h.methodNotAllowed(listPathMethods))
+	mux.HandleFunc("/api/v1/resources/{tenant}/{type}/{id}", h.methodNotAllowed(resourcePathMethods))
 	mux.HandleFunc("/api/v1/", h.notFound)
+}
+
+type createResourceBody struct {
+	Tenant string `json:"tenant"`
+	Type   string `json:"type"`
+	ID     string `json:"id"`
 }
 
 type resourceBody struct {
@@ -108,9 +135,67 @@ func (h *ResourceHandler) list(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, body)
 }
 
-func (h *ResourceHandler) methodNotAllowed(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Allow", allowedMethods)
-	h.writeJSON(w, http.StatusMethodNotAllowed, errorBody{Error: methodNotAllowedMsg})
+func (h *ResourceHandler) create(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxCreateBodyBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+
+	var body *createResourceBody
+	if err := decoder.Decode(&body); err != nil {
+		h.writeDecodeError(w, err)
+		return
+	}
+	if body == nil {
+		h.writeJSON(w, http.StatusBadRequest, errorBody{Error: invalidRequestBodyMsg})
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		h.writeDecodeError(w, err)
+		return
+	}
+
+	resource, err := h.adder.Execute(r.Context(), app.AddResourceCommand{
+		Tenant: body.Tenant,
+		Type:   body.Type,
+		ID:     body.ID,
+	})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	location := "/api/v1/resources/" + url.PathEscape(body.Tenant) + "/" +
+		url.PathEscape(body.Type) + "/" + url.PathEscape(body.ID)
+	w.Header().Set("Location", location)
+	h.writeJSON(w, http.StatusCreated, resourceBodyFrom(resource))
+}
+
+func (h *ResourceHandler) delete(w http.ResponseWriter, r *http.Request) {
+	err := h.deleter.Execute(r.Context(), app.DeleteResourceCommand{
+		Tenant: r.PathValue("tenant"),
+		Type:   r.PathValue("type"),
+		ID:     r.PathValue("id"),
+	})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *ResourceHandler) writeDecodeError(w http.ResponseWriter, err error) {
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) {
+		h.writeJSON(w, http.StatusRequestEntityTooLarge, errorBody{Error: requestBodyTooLargeMsg})
+		return
+	}
+	h.writeJSON(w, http.StatusBadRequest, errorBody{Error: invalidRequestBodyMsg})
+}
+
+func (h *ResourceHandler) methodNotAllowed(allow string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Allow", allow)
+		h.writeJSON(w, http.StatusMethodNotAllowed, errorBody{Error: methodNotAllowedMsg})
+	}
 }
 
 func (h *ResourceHandler) notFound(w http.ResponseWriter, _ *http.Request) {
@@ -126,6 +211,9 @@ func (h *ResourceHandler) writeError(w http.ResponseWriter, r *http.Request, err
 			return
 		case app.KindNotFound:
 			h.writeJSON(w, http.StatusNotFound, errorBody{Error: appErr.Message()})
+			return
+		case app.KindAlreadyExists:
+			h.writeJSON(w, http.StatusConflict, errorBody{Error: appErr.Message()})
 			return
 		}
 	}

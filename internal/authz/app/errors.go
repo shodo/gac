@@ -2,6 +2,12 @@ package app
 
 import "fmt"
 
+const (
+	invalidResourceURNMessage    = "invalid resource URN"
+	resourceNotFoundMessage      = "resource not found"
+	resourceAlreadyExistsMessage = "resource already exists"
+)
+
 // ErrorKind says what kind of failure an Error is, so that each caller can map it to its own
 // protocol (an HTTP status, for the handler).
 type ErrorKind int
@@ -10,6 +16,7 @@ type ErrorKind int
 const (
 	KindInvalidInput ErrorKind = iota + 1
 	KindNotFound
+	KindAlreadyExists
 )
 
 // Error is a failure the caller can act on: a kind, a public message that never echoes the input,
@@ -22,7 +29,7 @@ type Error struct {
 
 // NewError builds an actionable error with the given kind, public message and optional cause.
 func NewError(kind ErrorKind, message string, cause error) (*Error, error) {
-	if kind != KindInvalidInput && kind != KindNotFound {
+	if kind != KindInvalidInput && kind != KindNotFound && kind != KindAlreadyExists {
 		return nil, fmt.Errorf("invalid error kind %d", kind)
 	}
 	if message == "" {
