@@ -1,0 +1,168 @@
+# Archives a complete OpenSpec change and gets its pull request ready for the merge, when a person
+# adds the factory:archive label to a change/<name> pull request. The merge stays a person's.
+#
+#   setup    Finds the change from the pull request's branch and validates its name
+#            (.factory/scripts/check-change-name.mjs, from main).
+#
+#   archive  Checks that the change is complete: every task in tasks.md ticked
+#            (check-change-ready.mjs, from main) and `openspec validate --strict` passing. Then
+#            runs `openspec archive <name> --yes`, commits the result, pushes it with a token of
+#            the factory-implementer App and renames the pull request `feat: <name in words>`,
+#            which the squash merge uses as the commit title on main. Comments the outcome; when
+#            the change is not complete or a step fails, it archives nothing, removes
+#            factory:archive and adds factory:needs-human.
+#            No agent code runs here: only the pinned OpenSpec CLI, which reads the change's
+#            markdown files as data, and the factory scripts from main.
+#
+# The trigger is pull_request_target, so this file and the factory scripts always come from main
+# (see factory-implement.yml). It relies on the Actions policy that allows pull_request_target for
+# this file and lets only the owner start it.
+name: Factory archive
+run-name: ${{ github.event.label.name != 'factory:archive' && format('skip, label {0}', github.event.label.name) || format('archive {0}', github.event.pull_request.head.ref) }}
+
+on:
+  pull_request_target:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# Shares its group with factory-implement.yml, so that an archive never runs while the implementer
+# is still pushing to the same branch. Other labels get a group of their own.
+concurrency:
+  group: ${{ github.event.label.name != 'factory:archive' && format('factory-ignored-{0}', github.run_id) || format('factory-{0}', github.event.pull_request.head.ref) }}
+  cancel-in-progress: false
+
+env:
+  # The OpenSpec CLI used for the design locally and by factory-implement.yml.
+  OPENSPEC_VERSION: 2.3.0
+
+jobs:
+  setup:
+    if: github.event.label.name == 'factory:archive'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      change: ${{ steps.name.outputs.change }}
+      branch: ${{ steps.name.outputs.branch }}
+    steps:
+      - name: Checkout the factory scripts
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .factory/scripts
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Find and validate the change
+        id: name
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: node .factory/scripts/check-change-name.mjs
+
+  archive:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      CHANGE: ${{ needs.setup.outputs.change }}
+      BRANCH: ${{ needs.setup.outputs.branch }}
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      # Why the change was not archived, as markdown for the comment, when a check says so.
+      - name: Name the problem file
+        run: echo "PROBLEM=$RUNNER_TEMP/problem.md" >> "$GITHUB_ENV"
+      - name: Checkout change/<name>
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRANCH }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # From the commit this workflow runs from (main), never from the change branch.
+      - name: Take the factory scripts from main
+        run: |
+          mkdir -p "$RUNNER_TEMP/factory"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$RUNNER_TEMP/factory"
+      - name: Check that every task is ticked
+        id: ready
+        run: node "$RUNNER_TEMP/factory/.factory/scripts/check-change-ready.mjs" "$PROBLEM"
+      - name: Install OpenSpec
+        run: npm install --global "@fission-ai/openspec@${OPENSPEC_VERSION}"
+      - name: openspec validate
+        run: |
+          if ! openspec validate "$CHANGE" --type change --strict --no-interactive; then
+            echo '`openspec validate --strict` failed: see the run log.' > "$PROBLEM"
+            exit 1
+          fi
+      - name: Archive the change
+        run: |
+          openspec archive "$CHANGE" --yes
+          git config user.name "gac-factory-implementer"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A openspec
+          git -c core.hooksPath=/dev/null commit -q -m "docs(openspec): archive $CHANGE"
+          git log --oneline -1
+      # contents: write for the push, pull-requests: write for the title, the comment and the
+      # labels. Created even when a check failed, to report it. Revoked when the job ends.
+      - name: Create the factory-implementer token
+        id: app-token
+        if: always()
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.FACTORY_IMPLEMENTER_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_IMPLEMENTER_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      # The token goes in an HTTP header for this one command, not in the URL or in .git/config.
+      # A plain push: if the branch moved since the checkout, it fails instead of overwriting.
+      - name: Push the archive
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c core.hooksPath=/dev/null \
+              -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+              push origin "HEAD:refs/heads/$BRANCH"
+      # The squash merge takes the pull request's title as the commit title on main.
+      - name: Rename the pull request and report
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TITLE: ${{ steps.ready.outputs.title }}
+        run: |
+          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --title "$TITLE"
+          # Not there when the change was archived without going through the implementer.
+          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label factory:review || true
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "### Factory archive \`$CHANGE\`: ARCHIVED
+
+          Every task was ticked and \`openspec validate --strict\` passed. The change is archived and the pull request is now titled \`$TITLE\`: merge it once the checks are green."
+      - name: Report failure
+        if: failure() && steps.app-token.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          problem="The archive did not go through: see [the run]($RUN_URL)."
+          if [ -s "$PROBLEM" ]; then problem="$(cat "$PROBLEM")"; fi
+          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label factory:archive --add-label factory:needs-human
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "### Factory archive \`$CHANGE\`: NOT ARCHIVED
+
+          $problem
+
+          Nothing was archived. Fix the change, then add \`factory:archive\` again. [Run]($RUN_URL)"

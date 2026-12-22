@@ -41,6 +41,9 @@
 # The agent has the model API key, so its raw events are never printed: the job summary shows
 # tools, errors, tokens, cost and its final report, redacted, and left out if it holds the key.
 name: Factory implement
+# The title in the list of runs: by default a pull request event shows the pull request's title,
+# which does not say what the run does. Runs started by another label only skip.
+run-name: ${{ github.event_name == 'pull_request_target' && github.event.label.name != 'factory:ready' && format('skip, label {0}', github.event.label.name) || format('implement {0}', github.event.pull_request.head.ref || format('change/{0}', inputs.change)) }}
 
 on:
   pull_request_target:
@@ -112,6 +115,7 @@ jobs:
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REPO: ${{ github.repository }}
+          NEEDS_MODEL: 'true'
         run: node .factory/scripts/check-change-name.mjs
 
   implement:
