@@ -1,32 +1,37 @@
 # Fase 1: the implementer agent, started by hand on one OpenSpec change.
 #
-# Two jobs, so that no code the agent wrote or touched ever runs next to a GitHub token with
-# write access:
+# Four jobs, so that no code the agent wrote or touched ever runs next to a GitHub token with
+# write access. The logic lives in .factory/scripts/*.mjs (tested with node --test), always taken
+# from the commit this workflow runs from (main), never from the change branch.
+#
+#   setup      Validates the change name and gives the branch to the other jobs.
 #
 #   implement  contents: read, no token in the checkout. Runs OpenCode with the implementer
 #              prompt and permissions (.factory/), then checks the work: no protected file
-#              changed, no API key in the diff, the change passes openspec validate --strict,
-#              and make check, make service-test and the branch-name check pass. Hands the new commits over as a git bundle artifact.
+#              changed, no API key in the commits, the change passes openspec validate --strict,
+#              and make check, make service-test and the branch-name check pass. Hands the new
+#              commits over as a git bundle artifact.
 #              This job runs agent-written code (the tests), so everything in it, including
-#              $GITHUB_ENV and the files on disk, is treated as untrusted. So is its log: agent
-#              code can print lines that GitHub reads as workflow commands (::error::,
-#              ::notice::, ::add-mask::, ...), making fake annotations or hiding parts of the
-#              log. They cannot change exit codes, secrets or the push job's checks: judge a run
-#              by the PR diff and checks, not by this job's annotations.
+#              $GITHUB_ENV and the files on disk, is treated as untrusted, and its checks only
+#              fail early. So is its log: agent code can print lines that GitHub reads as
+#              workflow commands (::error::, ::notice::, ::add-mask::, ...), making fake
+#              annotations or hiding parts of the log. They cannot change exit codes, secrets or
+#              the push job's checks: judge a run by the PR diff and checks, not by this job's
+#              annotations.
 #
 #   push       Fresh checkout, no agent code run, git hooks disabled. Takes the bundle, checks
 #              again that it only fast-forwards the branch, changes no protected file and holds
-#              no API key (.factory/scripts/check-*.mjs, from main), then
-#              pushes with a token of the factory-implementer GitHub App. GITHUB_TOKEN stays
-#              read-only: a push made with it starts the CI only after a maintainer approves.
+#              no API key, then pushes with a token of the factory-implementer GitHub App.
+#              GITHUB_TOKEN stays read-only: a push made with it starts the CI only after a
+#              maintainer approves.
 #
-#   report     Always runs, after the other two. Comments the outcome (DONE, BLOCKED with the
+#   report     Always runs, after the others. Comments the outcome (DONE, BLOCKED with the
 #              implementer's question, INCOMPLETE, a failed check, ...) on the change's pull
 #              request as the factory-implementer App, so it shows up in GitHub notifications.
-#              Runs no agent code: .factory/scripts/report-outcome.mjs, from main.
+#              Runs no agent code.
 #
 # The agent has the model API key, so its raw events are never printed: the job summary shows
-# tools, errors, tokens, cost and its final report with long tokens redacted.
+# tools, errors, tokens, cost and its final report, redacted, and left out if it holds the key.
 name: Factory implement
 
 on:
@@ -63,22 +68,43 @@ env:
   MODEL: ${{ inputs.model }}
 
 jobs:
+  # Validates the change name once, before anything uses it in a path or a ref, and gives the
+  # branch to the other jobs. Runs no agent code: the script comes from the workflow's commit.
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      branch: ${{ steps.name.outputs.branch }}
+    steps:
+      - name: Checkout the factory scripts
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .factory/scripts
+
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Validate the change name
+        id: name
+        run: node .factory/scripts/check-change-name.mjs
+
   implement:
+    needs: setup
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
+    env:
+      BRANCH: ${{ needs.setup.outputs.branch }}
     outputs:
       has_commits: ${{ steps.bundle.outputs.has_commits }}
     steps:
-      - name: Validate the change name
-        run: |
-          if ! printf '%s' "$CHANGE" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$'; then
-            echo "::error::invalid change name: use lowercase letters, digits and hyphens"
-            exit 1
-          fi
-          echo "BRANCH=change/$CHANGE" >> "$GITHUB_ENV"
-
       - name: Checkout change/<name>
         uses: actions/checkout@v7
         with:
@@ -108,33 +134,15 @@ jobs:
       - name: Install OpenCode
         run: npm install --global "@opencode/cli@${OPENCODE_VERSION}"
 
-      # No agent runs here. opencode run does not fetch the paid models on its own: without this
-      # step it fails with "Model unavailable". opencode models, with the key, fetches the
-      # account's models and caches them for the agent. It must run before the permissions are
-      # installed: with them in place it lists only the free models (run 50774531281), as if it
-      # had no key, apparently because the "*" deny rule applies to it too.
+      # No agent has run yet. opencode run needs the account's model catalog, which only
+      # opencode models fetches, before the agent's permissions are installed (see the script).
       - name: Load the model catalog
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
         run: |
-          # Both streams are kept, since the list may come on either. They are matched as they
-          # are (after removing colour codes and surrounding spaces), and printed only redacted:
-          # stderr could carry error details. Model names are not secret.
-          redact() { sed -E 's/[A-Za-z0-9_-]{20,}/[redacted]/g'; }
-          opencode models > "$RUNNER_TEMP/models.out" 2> "$RUNNER_TEMP/models.err" || true
-          cat "$RUNNER_TEMP/models.out" "$RUNNER_TEMP/models.err" \
-            | sed -E 's/\x1b\[[0-9;]*m//g; s/^[[:space:]]+//; s/[[:space:]]+$//' > "$RUNNER_TEMP/models.txt"
-          echo "::group::models available to this account (redacted)"
-          redact < "$RUNNER_TEMP/models.txt" | cut -c1-200
-          echo "::endgroup::"
-          if ! grep -qxF "$MODEL" "$RUNNER_TEMP/models.txt"; then
-            echo "::error::model $MODEL is not available to this account"
-            echo "lines mentioning it, redacted, with hidden characters shown:"
-            cat "$RUNNER_TEMP/models.out" "$RUNNER_TEMP/models.err" | grep -F "${MODEL#*/}" \
-              | redact | cut -c1-200 | cat -A | grep . || echo "(none)"
-            exit 1
-          fi
-          echo "model $MODEL is available"
+          scripts="$(mktemp -d)"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$scripts"
+          node "$scripts/.factory/scripts/load-model-catalog.mjs"
 
       - name: Prepare the agent
         run: |
@@ -254,19 +262,16 @@ jobs:
   # Runs only if the implementer produced commits. The push job checks the bundle itself, so a
   # forged output can only make it fail, not push something unchecked.
   push:
-    needs: implement
+    needs: [setup, implement]
     if: needs.implement.outputs.has_commits == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       # GITHUB_TOKEN only checks out and downloads the bundle: the push uses the App's token.
       contents: read
+    env:
+      BRANCH: ${{ needs.setup.outputs.branch }}
     steps:
-      - name: Validate the change name
-        run: |
-          printf '%s' "$CHANGE" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$' || exit 1
-          echo "BRANCH=change/$CHANGE" >> "$GITHUB_ENV"
-
       - name: Fresh checkout of change/<name>
         uses: actions/checkout@v7
         with:
@@ -352,8 +357,9 @@ jobs:
   # run failed or produced no commits. No agent code runs here, and the agent's report is only
   # read as data (see the script's header).
   report:
-    needs: [implement, push]
-    if: always()
+    needs: [setup, implement, push]
+    # Always, once the change name is valid: also when the run failed or produced no commits.
+    if: always() && needs.setup.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -361,9 +367,6 @@ jobs:
       # The implement job's step results, to name the check that failed.
       actions: read
     steps:
-      - name: Validate the change name
-        run: printf '%s' "$CHANGE" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$'
-
       # The workflow's own commit (main), never the change branch.
       - name: Checkout the factory scripts
         uses: actions/checkout@v7
