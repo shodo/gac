@@ -44,7 +44,7 @@ gave: one status mapping per kind, and the public message travels with the error
 - Named in the domain's language, like `KindNotFound` and `domain.ErrResourceAlreadyExists`, not
   after the HTTP status: `409 Conflict` is how HTTP expresses it, and `app` does not depend on
   HTTP. Future aggregates (roles, policies) reuse it for their own "already exists" case.
-- Alternative: a generic `KindAlreadyExists` that would also cover future refusals such as deleting a
+- Alternative: a generic `KindConflict` that would also cover future refusals such as deleting a
   resource still referenced; rejected because such a case reads better as its own kind (for
   example `KindInUse`), even if it maps to the same `409`.
 
@@ -71,8 +71,8 @@ func (uc *AddResource) Execute(ctx context.Context, command AddResourceCommand) 
   not called. An empty part (a field missing or `null` in the JSON) fails here, so "missing" needs
   no rule of its own.
 - `domain.NewResource(urn)`, then `repository.Add`:
-  `domain.ErrResourceAlreadyExists` → `*Error` `KindAlreadyExists` `resource already exists`; any other
-  error → `fmt.Errorf("adding resource %s: %w", urn, err)`.
+  `domain.ErrResourceAlreadyExists` → `*Error` `KindAlreadyExists` `resource already exists`; any
+  other error → `fmt.Errorf("adding resource %s: %w", urn, err)`.
 - Returns the resource it built, which the handler represents. Not re-read from the store: the
   stored row is exactly the URN given (`Add` writes the three parts unchanged), and a second query
   would add a race with a concurrent delete for no information.
@@ -177,8 +177,8 @@ func NewResourceHandler(getter resourceGetter, lister resourceLister, adder reso
   `listPathMethods = "GET, HEAD, POST"` and `resourcePathMethods = "GET, HEAD, DELETE"`, replacing
   `allowedMethods`. `methodNotAllowed(allow string) http.HandlerFunc` returns the fallback for one
   value. `ServeMux` still prefers the patterns with a method, so only other methods fall back.
-- `writeError` gains `KindAlreadyExists` → `409`. Everything else is unchanged: `400`/`404`/`409` not
-  logged, anything else logged and answered `500 {"error":"internal error"}`.
+- `writeError` gains `KindAlreadyExists` → `409`. Everything else is unchanged: `400`/`404`/`409`
+  not logged, anything else logged and answered `500 {"error":"internal error"}`.
 - The `/api/v1/` catch-all is unchanged; `POST /api/v1/resources/` (trailing slash) and
   `DELETE /api/v1/resources/acme/document` (missing segment) still reach it.
 
@@ -198,8 +198,8 @@ Each scenario at the lowest level that can verify it, named after it:
     rejected", "Missing or null part is rejected" (empty tenant, type, id) and "Created part longer
     than 64 characters is rejected" → `KindInvalidInput` `invalid resource URN`, repository not
     called, message does not contain the value; "Stored URN is a conflict" (fake returns a wrapped
-    `ErrResourceAlreadyExists`) → `KindAlreadyExists` `resource already exists`; another error → not an
-    `*Error`, `errors.Is` the cause, text names the URN; success passes the URN built from the
+    `ErrResourceAlreadyExists`) → `KindAlreadyExists` `resource already exists`; another error →
+    not an `*Error`, `errors.Is` the cause, text names the URN; success passes the URN built from the
     command to `Add` and returns a resource with it.
   - `delete_resource_test.go`: nil repository rejected; "Forbidden character in a deleted part is
     rejected" (`my_doc` and the decoded `my:doc`) → `KindInvalidInput`, repository not called,

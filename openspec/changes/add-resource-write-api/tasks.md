@@ -7,10 +7,10 @@ when `make check` passes.
 
 ## 1. Use cases
 
-- [ ] 1.1 Add `KindAlreadyExists` to `internal/authz/app/errors.go`, accept it in `NewError`, and move
-  the public message constants there with the new `resourceAlreadyExistsMessage` (design D1);
-  verify with a unit test in `errors_test.go` that `NewError` accepts `KindAlreadyExists`; `make check`
-  passes
+- [ ] 1.1 Add `KindAlreadyExists` to `internal/authz/app/errors.go`, accept it in `NewError`, and
+  move the public message constants there with the new `resourceAlreadyExistsMessage` (design D1);
+  verify with a unit test in `errors_test.go` that `NewError` accepts `KindAlreadyExists`;
+  `make check` passes
 - [ ] 1.2 Add `internal/authz/app/add_resource.go` with `AddResourceCommand`, `AddResource`,
   `NewAddResource` and `Execute` (design D2); verify with unit tests in `add_resource_test.go`
   using a fake `domain.ResourceRepository`, as listed in design D8: nil repository rejected;
@@ -33,14 +33,14 @@ when `make check` passes.
 
 - [ ] 2.1 Change `NewResourceHandler` to take the `resourceAdder` and `resourceDeleter` interfaces
   (design D6) and wire `AddResource` and `DeleteResource` in `cmd/gac` (design D7); add the
-  `POST /api/v1/resources` route with the body decoding of design D4, `KindAlreadyExists` → `409` in
-  `writeError`, and `listPathMethods = "GET, HEAD, POST"` for the list path's `405` fallback
+  `POST /api/v1/resources` route with the body decoding of design D4, `KindAlreadyExists` → `409`
+  in `writeError`, and `listPathMethods = "GET, HEAD, POST"` for the list path's `405` fallback
   (design D6; the resource path keeps `GET, HEAD` until task 3.1); verify with `httptest` unit
   tests: "Resource is created", "Missing or null part is rejected" (translation: missing and
   `null` fields reach the fake as `""`), "Malformed body is rejected" (one subtest per body, plus
   `null`; adder not called), "Oversized body is rejected", "Body at the limit is accepted", a
-  `KindAlreadyExists` error → `409 {"error":"resource already exists"}` not logged, "Other method on the
-  list path is rejected" (`PUT` and `DELETE`, `Allow: GET, HEAD, POST`), `GET` and `HEAD` on the
+  `KindAlreadyExists` error → `409 {"error":"resource already exists"}` not logged, "Other method on
+  the list path is rejected" (`PUT` and `DELETE`, `Allow: GET, HEAD, POST`), `GET` and `HEAD` on the
   list path still reach the lister, and "Database failure is reported as an internal error" for
   the adder; `make check` passes
 - [ ] 2.2 Add `send(t, method, path, body string)` (with `do` calling it with an empty body) and
