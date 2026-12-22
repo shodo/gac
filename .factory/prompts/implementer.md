@@ -23,7 +23,13 @@ The change is `${CHANGE}`. Its files are in `openspec/changes/${CHANGE}/`.
 - When every task of a group is done and `make check` passes, commit that group: one commit per
   group, never several groups in one commit. Use a conventional commit message that names the
   group, for example `feat(authz): add resource URN value object (tasks 1.1–1.4)`.
-- Before the last commit, run `make service-test` as well: it must pass.
+- Run `make service-test` once, after the last task group, as part of the final verification: it
+  is the slowest command, and the earlier groups do not need it. If an earlier task's verification asks for
+  it, run the rest of that verification, check that the service and adapter tests compile with
+  `go vet -tags servicetest ./service-tests/... ./internal/.../infra/...`, and mark the task done.
+- If `make service-test` fails at the end, fix the cause in a new commit that names the final
+  verification, for example `fix(authz): make the delete service test pass (task 5.1)`. Do not
+  rewrite the commits of earlier groups.
 
 ## What you may run
 
