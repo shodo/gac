@@ -83,7 +83,7 @@ when `make check` passes.
 
 ## 5. Final verification
 
-- [ ] 5.1 Run `make check`, `make service-test`, then `git fetch` and `make check-branch-name`;
+- [x] 5.1 Run `make check`, `make service-test`, then `git fetch` and `make check-branch-name`;
   all pass. Check that every scenario added or modified in `specs/resource-api/spec.md` has a test
   named after it, that every `*app.Error` the new use cases return has a test checking its message
   does not contain the received value, and that `go.mod` gained no dependency
