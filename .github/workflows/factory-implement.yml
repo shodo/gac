@@ -395,6 +395,8 @@ jobs:
       contents: read
       # The implement job's step results, to name the check that failed.
       actions: read
+      # Labels, set with GITHUB_TOKEN: GitHub starts no workflow for its events (see the script).
+      pull-requests: write
     steps:
       # The workflow's own commit (main), never the change branch.
       - name: Checkout the factory scripts
@@ -430,6 +432,7 @@ jobs:
         env:
           READ_TOKEN: ${{ github.token }}
           WRITE_TOKEN: ${{ steps.app-token.outputs.token }}
+          LABEL_TOKEN: ${{ github.token }}
           CHANGE: ${{ needs.setup.outputs.change }}
           IMPLEMENT_RESULT: ${{ needs.implement.result }}
           PUSH_RESULT: ${{ needs.push.result }}

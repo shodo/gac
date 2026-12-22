@@ -14,7 +14,10 @@
 //
 // Then it moves the pull request's labels on (labelsFor): factory:ready always goes, so adding it
 // again starts a new run; factory:review comes after DONE, factory:needs-human after any outcome
-// a person must look at.
+// a person must look at. Labels change with the workflow's GITHUB_TOKEN (LABEL_TOKEN), not the
+// App's: GitHub starts no workflow for its events, so the label workflows do not run (and get
+// blocked by the Actions policy) for every label the factory sets. The comment stays the App's,
+// so that it shows up in notifications.
 //
 // The pure functions are exported for the tests in report-outcome.test.mjs (node --test).
 
@@ -253,14 +256,14 @@ async function main() {
   const labels = labelsFor(outcome.label);
   for (const name of labels.remove) {
     try {
-      await github(`/repos/${repo}/issues/${number}/labels/${encodeURIComponent(name)}`, env.WRITE_TOKEN, { method: 'DELETE' });
+      await github(`/repos/${repo}/issues/${number}/labels/${encodeURIComponent(name)}`, env.LABEL_TOKEN, { method: 'DELETE' });
     } catch (err) {
       // HTTP 404: the label was not on the pull request (a manual run, or a person removed it).
       if (!err.message.endsWith('HTTP 404')) throw err;
     }
   }
   if (labels.add.length > 0) {
-    await github(`/repos/${repo}/issues/${number}/labels`, env.WRITE_TOKEN, {
+    await github(`/repos/${repo}/issues/${number}/labels`, env.LABEL_TOKEN, {
       method: 'POST',
       body: JSON.stringify({ labels: labels.add }),
     });
