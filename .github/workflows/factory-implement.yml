@@ -15,7 +15,8 @@
 #              by the PR diff and checks, not by this job's annotations.
 #
 #   push       Fresh checkout, no agent code run, git hooks disabled. Takes the bundle, checks
-#              again that it only fast-forwards the branch and changes no protected file, then
+#              again that it only fast-forwards the branch, changes no protected file and holds
+#              no API key (.factory/scripts/check-*.mjs, from main), then
 #              pushes with a token of the factory-implementer GitHub App. GITHUB_TOKEN stays
 #              read-only: a push made with it starts the CI only after a maintainer approves.
 #
@@ -60,11 +61,6 @@ env:
   # Workflow inputs: passed as data, never interpolated into scripts.
   CHANGE: ${{ inputs.change }}
   MODEL: ${{ inputs.model }}
-  # Protected paths: the implementer must not change them (except the change's tasks.md).
-  # GNUmakefile and makefile take precedence over Makefile, and go.work changes what is built:
-  # all of them could make the checks run something else. .golangci.* configures the linter, and
-  # .golangci/ holds gac's own lint rules (SQL built from strings) and the workspace that loads them.
-  PROTECTED: '^(openspec/|AGENTS\.md$|CLAUDE\.md$|(GNUmakefile|makefile|Makefile)$|go\.work(\.sum)?$|(^|.*/)\.gitattributes$|(^|.*/)\.golangci\.(ya?ml|toml|json)$|\.golangci/|scripts/|\.github/|\.factory/|\.agents/)'
 
 jobs:
   implement:
@@ -261,50 +257,25 @@ jobs:
           echo "Commits made on $BRANCH:"
           git log --oneline "$BASE_SHA..HEAD"
 
+      # The checks are .factory/scripts/check-*.mjs, taken from the commit this workflow runs from
+      # ($GITHUB_SHA, on main), never from the change branch, into a fresh directory: agent code
+      # has run on this machine and could have planted files in a predictable path. Even so,
+      # in this job they only fail early: the push job runs them again, on the exact commits it
+      # pushes, and that run is the one that counts.
       - name: Check protected files
         run: |
-          bad="$(git diff --no-renames --name-only "$BASE_SHA" HEAD | grep -E "$PROTECTED" \
-            | grep -vxF "openspec/changes/$CHANGE/tasks.md" || true)"
-          # Merged migrations are never edited or deleted (new ones may be added); the Go files
-          # in migrations/ (the embed and its test) are ordinary code.
-          migrations="$(git diff --no-renames --name-only --diff-filter=MD "$BASE_SHA" HEAD -- ':(glob)migrations/**/*.sql' || true)"
-          if [ -n "$bad$migrations" ]; then
-            echo "::error::the implementer changed protected files:"
-            printf '%s\n' $bad $migrations
-            exit 1
-          fi
-          echo "no protected file changed"
-          # tasks.md is the one protected file the agent may change, and only its checkboxes:
-          # with every box reset, it must read exactly as before. openspec validate does not
-          # notice a tasks.md emptied of tasks, which would make the run look DONE.
-          tasks="openspec/changes/$CHANGE/tasks.md"
-          unbox() { sed -E 's/^([[:space:]]*- )\[[ xX]\]/\1[ ]/'; }
-          if ! git cat-file -e "HEAD:$tasks" 2>/dev/null \
-              || [ "$(git show "$BASE_SHA:$tasks" | unbox)" != "$(git show "HEAD:$tasks" | unbox)" ]; then
-            echo "::error::the implementer changed $tasks beyond ticking or unticking checkboxes"
-            exit 1
-          fi
-          echo "tasks.md: only checkboxes changed"
+          scripts="$(mktemp -d)"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$scripts"
+          node "$scripts/.factory/scripts/check-protected.mjs" "$CHANGE" "$BASE_SHA" HEAD
 
-      # The key must not end up in the commits, which become public once pushed. This is only an
-      # early failure: the tests below run agent code, so the push job checks the bundle again.
-      - name: Check that the API key is not in the diff
+      # The key must not end up in the commits, which become public once pushed.
+      - name: Check that the API key is not in the commits
         env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          SECRET: ${{ secrets.OPENCODE_API_KEY }}
         run: |
-          # Raw objects (files, binary ones too, and commit messages), not a diff that skips binaries.
-          [ -n "$OPENCODE_API_KEY" ] || exit 0
-          # Fail closed: if listing or reading the objects fails, the step fails.
-          # A fresh directory: the tests ran agent code, which could have planted files or links in
-          # a predictable path.
-          tmp="$(mktemp -d)"
-          git rev-list --objects "$BASE_SHA..HEAD" | cut -d' ' -f1 > "$tmp/objects"
-          git cat-file --batch < "$tmp/objects" > "$tmp/contents"
-          if grep -aqF "$OPENCODE_API_KEY" "$tmp/contents"; then
-            echo "::error::the API key appears in the implementer's commits: nothing is pushed; rotate the key"
-            exit 1
-          fi
-          echo "API key not found in the diff"
+          scripts="$(mktemp -d)"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$scripts"
+          node "$scripts/.factory/scripts/check-secret.mjs" "$BASE_SHA" HEAD
 
       # The agent cannot run the OpenSpec CLI (its permissions allow only make, go, gofmt, git),
       # so the workflow validates the change itself: the agent may only tick tasks.md, and a
@@ -374,6 +345,18 @@ jobs:
           name: implementer-work
           path: ${{ runner.temp }}/in
 
+      # The checks from the commit this workflow runs from (main). No agent code runs in this job,
+      # so they can be trusted here.
+      - name: Take the factory scripts from main
+        run: |
+          mkdir -p "$RUNNER_TEMP/factory"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$RUNNER_TEMP/factory"
+
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
       # The bundle comes from a job that ran agent-written code: check it again here.
       - name: Check the bundle
         run: |
@@ -390,48 +373,19 @@ jobs:
             echo "::error::the bundle does not fast-forward $BRANCH (the branch moved, or the history was rewritten)"
             exit 1
           fi
-          bad="$(git diff --no-renames --name-only "$base" refs/factory/work | grep -E "$PROTECTED" \
-            | grep -vxF "openspec/changes/$CHANGE/tasks.md" || true)"
-          # Merged migrations are never edited or deleted (new ones may be added); the Go files
-          # in migrations/ (the embed and its test) are ordinary code.
-          migrations="$(git diff --no-renames --name-only --diff-filter=MD "$base" refs/factory/work -- ':(glob)migrations/**/*.sql' || true)"
-          if [ -n "$bad$migrations" ]; then
-            echo "::error::the bundle changes protected files:"
-            printf '%s\n' $bad $migrations
-            exit 1
-          fi
-          tasks="openspec/changes/$CHANGE/tasks.md"
-          unbox() { sed -E 's/^([[:space:]]*- )\[[ xX]\]/\1[ ]/'; }
-          if ! git cat-file -e "refs/factory/work:$tasks" 2>/dev/null \
-              || [ "$(git show "$base:$tasks" | unbox)" != "$(git show "refs/factory/work:$tasks" | unbox)" ]; then
-            echo "::error::the bundle changes $tasks beyond ticking or unticking checkboxes"
-            exit 1
-          fi
           git log --oneline "$base..refs/factory/work"
           echo "BASE=$base" >> "$GITHUB_ENV"
+
+      - name: Check protected files in the bundle
+        if: env.NOTHING != '1'
+        run: node "$RUNNER_TEMP/factory/.factory/scripts/check-protected.mjs" "$CHANGE" "$BASE" refs/factory/work
 
       # On the exact commits that will be pushed. This step has the key but not the token.
       - name: Check that the API key is not in the bundle
         if: env.NOTHING != '1'
         env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-        run: |
-          [ -n "$OPENCODE_API_KEY" ] || exit 0
-          # This catches an accidental leak, not a determined agent (which could encode the key any
-          # way it likes, or send it over the network while the tests run): the real protections
-          # are the spend cap and rotating the key.
-          b64="$(printf '%s' "$OPENCODE_API_KEY" | base64 -w0)"
-          # Raw objects (files, binary ones too, and commit messages), not a diff that skips binaries.
-          # Exactly the commits that will be pushed. Fail closed: if listing or reading the objects
-          # fails, the step fails.
-          tmp="$(mktemp -d)"
-          git rev-list --objects "$BASE..refs/factory/work" | cut -d' ' -f1 > "$tmp/objects"
-          git cat-file --batch < "$tmp/objects" > "$tmp/contents"
-          if grep -aqF -e "$OPENCODE_API_KEY" -e "$b64" "$tmp/contents"; then
-            echo "::error::the API key appears in the bundle: nothing is pushed; rotate the key"
-            exit 1
-          fi
-          echo "API key not found in the bundle"
+          SECRET: ${{ secrets.OPENCODE_API_KEY }}
+        run: node "$RUNNER_TEMP/factory/.factory/scripts/check-secret.mjs" "$BASE" refs/factory/work
 
       # The factory-implementer App (FACTORY_IMPLEMENTER_APP_ID, FACTORY_IMPLEMENTER_PRIVATE_KEY).
       # Its pushes start the CI like a person's, and show as the App's bot. The token is limited

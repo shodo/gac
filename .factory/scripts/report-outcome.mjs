@@ -16,6 +16,7 @@
 
 import { readFileSync, appendFileSync, existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { logSafe } from './lib/log.mjs';
 
 // Same rule as the workflow's redact(): any run of 20 or more token characters could be a key.
 // A second line of defence only: the implement job drops a report that contains the key itself.
@@ -185,10 +186,8 @@ export function parseStats(text) {
   }
 }
 
-// An error message made safe for the log: one line, no workflow command marker.
-export function logSafe(message) {
-  return String(message).replace(/[\r\n]+/g, ' ').replaceAll('::', ': :');
-}
+// Kept as an export of this module for its tests; defined in lib/log.mjs.
+export { logSafe };
 
 function readAgentReport(dir) {
   const statsFile = `${dir}/stats.json`;
