@@ -11,6 +11,10 @@
 #            which the squash merge uses as the commit title on main. Comments the outcome; when
 #            the change is not complete or a step fails, it archives nothing, removes
 #            factory:archive and adds factory:needs-human.
+#            Idempotent: on a change already archived it skips the checks, the archive and the
+#            push, and only sets the title again.
+#            Labels change with GITHUB_TOKEN, whose events start no workflow; comments come from
+#            the App, so that they show up in notifications.
 #            No agent code runs here: only the pinned OpenSpec CLI, which reads the change's
 #            markdown files as data, and the factory scripts from main.
 #
@@ -77,6 +81,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      # Labels only (see the header).
+      pull-requests: write
     env:
       CHANGE: ${{ needs.setup.outputs.change }}
       BRANCH: ${{ needs.setup.outputs.branch }}
@@ -100,18 +106,21 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/factory"
           git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$RUNNER_TEMP/factory"
-      - name: Check that every task is ticked
+      - name: Check that every task is ticked (or that the change is already archived)
         id: ready
         run: node "$RUNNER_TEMP/factory/.factory/scripts/check-change-ready.mjs" "$PROBLEM"
       - name: Install OpenSpec
+        if: steps.ready.outputs.archived == 'false'
         run: npm install --global "@fission-ai/openspec@${OPENSPEC_VERSION}"
       - name: openspec validate
+        if: steps.ready.outputs.archived == 'false'
         run: |
           if ! openspec validate "$CHANGE" --type change --strict --no-interactive; then
             echo '`openspec validate --strict` failed: see the run log.' > "$PROBLEM"
             exit 1
           fi
       - name: Archive the change
+        if: steps.ready.outputs.archived == 'false'
         run: |
           openspec archive "$CHANGE" --yes
           git config user.name "gac-factory-implementer"
@@ -133,6 +142,7 @@ jobs:
       # The token goes in an HTTP header for this one command, not in the URL or in .git/config.
       # A plain push: if the branch moved since the checkout, it fails instead of overwriting.
       - name: Push the archive
+        if: steps.ready.outputs.archived == 'false'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
@@ -144,23 +154,35 @@ jobs:
       - name: Rename the pull request and report
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          LABEL_TOKEN: ${{ github.token }}
           TITLE: ${{ steps.ready.outputs.title }}
+          ALREADY: ${{ steps.ready.outputs.archived }}
         run: |
           gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --title "$TITLE"
-          # Not there when the change was archived without going through the implementer.
-          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label factory:review || true
+          # One at a time: either may be missing (the change skipped the implementer, or the
+          # last run went well), and a missing label must not keep the other.
+          for label in factory:review factory:needs-human; do
+            GH_TOKEN="$LABEL_TOKEN" gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$label" || true
+          done
+          if [ "$ALREADY" = "true" ]; then
+            summary="The change was already archived: nothing new to archive."
+          else
+            summary="Every task was ticked and \`openspec validate --strict\` passed. The change is archived."
+          fi
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "### Factory archive \`$CHANGE\`: ARCHIVED
 
-          Every task was ticked and \`openspec validate --strict\` passed. The change is archived and the pull request is now titled \`$TITLE\`: merge it once the checks are green."
+          $summary The pull request is titled \`$TITLE\`: merge it once the checks are green."
       - name: Report failure
         if: failure() && steps.app-token.outputs.token != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          LABEL_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           problem="The archive did not go through: see [the run]($RUN_URL)."
           if [ -s "$PROBLEM" ]; then problem="$(cat "$PROBLEM")"; fi
-          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label factory:archive --add-label factory:needs-human
+          GH_TOKEN="$LABEL_TOKEN" gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" \
+            --remove-label factory:archive --add-label factory:needs-human
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "### Factory archive \`$CHANGE\`: NOT ARCHIVED
 
           $problem

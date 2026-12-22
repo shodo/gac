@@ -8,9 +8,14 @@
 // Complete means every task in openspec/changes/<name>/tasks.md is ticked; the workflow also runs
 // `openspec validate --strict` itself. When tasks are open, the script writes them to
 // <problem-file> as markdown for the pull request comment (in a code block: tasks.md is text from
-// the branch) and exits 1. When the change is ready it writes `title=<title>` to $GITHUB_OUTPUT.
+// the branch) and exits 1. When the change is ready it writes `title=<title>` and
+// `archived=false` to $GITHUB_OUTPUT.
+//
+// Already archived (openspec/changes/archive/<date>-<name>/ and no openspec/changes/<name>/: a
+// previous run, or a person, archived it) is not an error: the label can be added again, for
+// example to fix the title. It writes `archived=true`, and the workflow skips the archive.
 
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { logError } from './lib/log.mjs';
 import { tasksPath } from './lib/rules.mjs';
@@ -28,6 +33,12 @@ export function openTasks(tasksMarkdown) {
     .map((line) => line.trim());
 }
 
+// Whether `entries`, the names in openspec/changes/archive/, hold the archive of `change`:
+// `openspec archive` names it <YYYY-MM-DD>-<name>.
+export function isArchived(change, entries) {
+  return entries.some((entry) => /^\d{4}-\d{2}-\d{2}-/.test(entry) && entry.slice(11) === change);
+}
+
 // The squash commit title of a change's pull request: `feat: ` and the change name in words.
 // A change is a change to the specs (AGENTS.md), so it is a feature for the changelog.
 export function titleFor(change) {
@@ -41,10 +52,22 @@ export function openTasksProblem(tasks) {
   return `${tasks.length} open tasks in \`tasks.md\`: the change is not complete.\n\n${fence(listed.join('\n') + more)}\n`;
 }
 
+function output(values) {
+  const lines = Object.entries(values).map(([k, v]) => `${k}=${v}\n`).join('');
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, lines);
+}
+
 function main() {
   const change = process.env.CHANGE ?? '';
   const problemFile = process.argv[2];
   const path = tasksPath(change);
+  const archiveDir = 'openspec/changes/archive';
+  const archived = existsSync(archiveDir) && isArchived(change, readdirSync(archiveDir));
+  if (!existsSync(`openspec/changes/${change}`) && archived) {
+    output({ title: titleFor(change), archived: 'true' });
+    console.log(`${change} is already archived`);
+    return;
+  }
   if (!existsSync(path)) {
     writeFileSync(problemFile, `\`${path}\` not found on the branch.\n`);
     logError(`${path} not found`);
@@ -57,7 +80,7 @@ function main() {
     process.exit(1);
   }
   const title = titleFor(change);
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `title=${title}\n`);
+  output({ title, archived: 'false' });
   console.log(`every task is ticked; pull request title: ${title}`);
 }
 
