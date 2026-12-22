@@ -115,6 +115,7 @@ jobs:
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REPO: ${{ github.repository }}
+          NEEDS_MODEL: 'true'
         run: node .factory/scripts/check-change-name.mjs
 
   implement:
