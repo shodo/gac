@@ -1,10 +1,17 @@
-# Fase 1: the implementer agent, started by hand on one OpenSpec change.
+# The implementer agent, on one OpenSpec change. It starts when a person (or, from Fase 4, the
+# reviewer) adds the factory:ready label to a change/<name> pull request, or by hand.
+#
+# The trigger is pull_request_target, not pull_request: GitHub then runs this file as it is on
+# main, so the workflow and its scripts never come from the change branch, even when the branch
+# changes them. Only people with write access can add a label, and setup refuses a fork's pull
+# request, a branch that is not change/<name>, and any label other than factory:ready.
 #
 # Four jobs, so that no code the agent wrote or touched ever runs next to a GitHub token with
 # write access. The logic lives in .factory/scripts/*.mjs (tested with node --test), always taken
 # from the commit this workflow runs from (main), never from the change branch.
 #
-#   setup      Validates the change name and gives the branch to the other jobs.
+#   setup      Finds the change (input, or the pull request's branch), validates its name and
+#              gives the change and its branch to the other jobs.
 #
 #   implement  contents: read, no token in the checkout. Runs OpenCode with the implementer
 #              prompt and permissions (.factory/), then checks the work: no protected file
@@ -28,13 +35,16 @@
 #   report     Always runs, after the others. Comments the outcome (DONE, BLOCKED with the
 #              implementer's question, INCOMPLETE, a failed check, ...) on the change's pull
 #              request as the factory-implementer App, so it shows up in GitHub notifications.
-#              Runs no agent code.
+#              Then removes factory:ready and adds factory:review after DONE, or
+#              factory:needs-human when a person must look. Runs no agent code.
 #
 # The agent has the model API key, so its raw events are never printed: the job summary shows
 # tools, errors, tokens, cost and its final report, redacted, and left out if it holds the key.
 name: Factory implement
 
 on:
+  pull_request_target:
+    types: [labeled]
   workflow_dispatch:
     inputs:
       change:
@@ -42,9 +52,8 @@ on:
         required: true
         type: string
       model:
-        description: OpenCode model id (provider/model)
-        required: true
-        default: opencode/deepseek-v4.1-flash
+        description: OpenCode model id (provider/model); empty for the FACTORY_IMPLEMENTER_MODEL variable
+        required: false
         type: string
 
 permissions:
@@ -55,27 +64,32 @@ defaults:
     # -o pipefail: a failing command in a pipeline fails the step.
     shell: bash
 
+# One run at a time per change branch. Other labels start this workflow too and only skip setup:
+# they get a group of their own, or they would replace a factory run waiting in the queue.
 concurrency:
-  group: factory-${{ inputs.change }}
+  group: ${{ github.event_name == 'pull_request_target' && github.event.label.name != 'factory:ready' && format('factory-ignored-{0}', github.run_id) || format('factory-{0}', github.event.pull_request.head.ref || format('change/{0}', inputs.change)) }}
   cancel-in-progress: false
 
 env:
   OPENCODE_VERSION: 2.6.6
   # The OpenSpec CLI used for the design locally, so that validation gives the same result.
   OPENSPEC_VERSION: 2.3.0
-  # Workflow inputs: passed as data, never interpolated into scripts.
-  CHANGE: ${{ inputs.change }}
-  MODEL: ${{ inputs.model }}
+  # Workflow inputs: passed as data, never interpolated into scripts. The change name is not here:
+  # every job takes it from the setup job, which validates it.
+  MODEL: ${{ inputs.model || vars.FACTORY_IMPLEMENTER_MODEL }}
 
 jobs:
   # Validates the change name once, before anything uses it in a path or a ref, and gives the
   # branch to the other jobs. Runs no agent code: the script comes from the workflow's commit.
   setup:
+    # Manual runs, and the factory:ready label. Every other label skips the whole run.
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'factory:ready'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
     outputs:
+      change: ${{ steps.name.outputs.change }}
       branch: ${{ steps.name.outputs.branch }}
     steps:
       - name: Checkout the factory scripts
@@ -90,8 +104,14 @@ jobs:
         with:
           node-version: 24
 
-      - name: Validate the change name
+      - name: Find and validate the change
         id: name
+        env:
+          EVENT: ${{ github.event_name }}
+          CHANGE: ${{ inputs.change }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
         run: node .factory/scripts/check-change-name.mjs
 
   implement:
@@ -101,6 +121,7 @@ jobs:
     permissions:
       contents: read
     env:
+      CHANGE: ${{ needs.setup.outputs.change }}
       BRANCH: ${{ needs.setup.outputs.branch }}
     outputs:
       has_commits: ${{ steps.bundle.outputs.has_commits }}
@@ -119,10 +140,13 @@ jobs:
             echo "::error::openspec/changes/$CHANGE/tasks.md not found on $BRANCH"; exit 1; }
           echo "BASE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
+      # No cache: this job runs agent-written code, which could write into the Go cache that the
+      # CI on main restores afterwards.
       - name: Go-setup
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: false
 
       # Node for the npm-installed CLIs (OpenCode, OpenSpec), pinned: the runner image's own Node
       # changes with image updates, and OpenSpec needs Node >= 22.20.
@@ -270,6 +294,7 @@ jobs:
       # GITHUB_TOKEN only checks out and downloads the bundle: the push uses the App's token.
       contents: read
     env:
+      CHANGE: ${{ needs.setup.outputs.change }}
       BRANCH: ${{ needs.setup.outputs.branch }}
     steps:
       - name: Fresh checkout of change/<name>
@@ -388,7 +413,7 @@ jobs:
           name: implementer-report
           path: ${{ runner.temp }}/report
 
-      # Limited to commenting on pull requests (no contents: write), revoked when the job ends.
+      # Limited to pull requests (comments and labels, no contents: write), revoked when the job ends.
       - name: Create the factory-implementer token
         id: app-token
         uses: actions/create-github-app-token@v3
@@ -401,6 +426,7 @@ jobs:
         env:
           READ_TOKEN: ${{ github.token }}
           WRITE_TOKEN: ${{ steps.app-token.outputs.token }}
+          CHANGE: ${{ needs.setup.outputs.change }}
           IMPLEMENT_RESULT: ${{ needs.implement.result }}
           PUSH_RESULT: ${{ needs.push.result }}
           REPORT_DIR: ${{ runner.temp }}/report

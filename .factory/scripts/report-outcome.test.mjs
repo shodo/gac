@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  redact, cut, fence, parseStats, logSafe, parseStatus, countOpenTasks, failedStep, decideOutcome, renderComment,
+  redact, cut, fence, parseStats, logSafe, parseStatus, countOpenTasks, failedStep, decideOutcome, renderComment, labelsFor,
 } from './report-outcome.mjs';
 
 const base = {
@@ -156,4 +156,33 @@ test('the comment keeps the change name and redacts other long tokens', () => {
   const out = redact(report, ['add-resource-read-api']);
   // Assert
   assert.equal(out, 'STATUS: DONE\nbranch change/add-resource-read-api, id [redacted]');
+});
+
+// After DONE the reviewer acts next (Fase 4: the reviewer workflow starts on factory:review).
+test('labelsFor hands a DONE run over to review', () => {
+  // SUT
+  const labels = labelsFor('DONE');
+  // Assert
+  assert.deepEqual(labels, { remove: ['factory:ready'], add: ['factory:review'] });
+});
+
+// Every other outcome needs a person: a question to answer, a failed check, open tasks.
+test('labelsFor asks a person to look at every outcome but DONE and CANCELLED', () => {
+  // Setup: every label decideOutcome gives but DONE and CANCELLED.
+  const outcomes = ['FAILED', 'CHECKS FAILED', 'PUSH FAILED', 'BLOCKED', 'INCOMPLETE', 'UNCLEAR'];
+  for (const outcome of outcomes) {
+    // SUT
+    const labels = labelsFor(outcome);
+    // Assert
+    assert.deepEqual(labels, { remove: ['factory:ready'], add: ['factory:needs-human'] }, outcome);
+  }
+});
+
+// A person cancelled the run and decides what comes next; factory:ready still goes, so that
+// adding it again starts a new run.
+test('labelsFor only removes factory:ready after a cancelled run', () => {
+  // SUT
+  const labels = labelsFor('CANCELLED');
+  // Assert
+  assert.deepEqual(labels, { remove: ['factory:ready'], add: [] });
 });
