@@ -20,11 +20,11 @@ A change is complete only when every command above passes.
 
 ## Workflow
 
-- Every change to what a client of gac can observe (its API, behaviour, errors, database schema)
-  starts as an OpenSpec change in `openspec/changes/<name>/` (proposal, design, specs, tasks).
-- A refactoring that keeps every scenario in `openspec/specs/` true and leaves `service-tests/`
-  untouched is not an OpenSpec change: it goes on a `refactor/<name>` branch with its own pull
-  request. If it needs a service test to change, it changes behaviour: make it an OpenSpec change.
+- Every change to the specs starts as an OpenSpec change in `openspec/changes/<name>/`
+  (proposal, design, specs, tasks).
+- A technical change that does not change the specs is a refactoring: it goes on a
+  `refactor/<name>` branch with its own pull request, without an OpenSpec change. If it needs a
+  service test to change, it does change the specs: make it an OpenSpec change.
 - Every change lives on its own branch named `change/<name>`, with the same `<name>` as its
   directory in `openspec/changes/`. Create the branch before writing the proposal. One change per
   branch, one pull request per branch. CI rejects pull requests that touch `openspec/changes/`
