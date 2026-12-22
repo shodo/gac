@@ -84,9 +84,17 @@ func serve(ctx context.Context, lookupEnv func(string) (string, bool), logger *s
 	if err != nil {
 		return err
 	}
+	addResource, err := authzapp.NewAddResource(resourceRepository)
+	if err != nil {
+		return err
+	}
+	deleteResource, err := authzapp.NewDeleteResource(resourceRepository)
+	if err != nil {
+		return err
+	}
 	mux := http.NewServeMux()
 	healthhttp.NewHandler(readiness, logger).Register(mux)
-	authzhttp.NewResourceHandler(getResource, listResources, logger).Register(mux)
+	authzhttp.NewResourceHandler(getResource, listResources, addResource, deleteResource, logger).Register(mux)
 
 	listener, err := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(cfg.HTTPPort())))
 	if err != nil {

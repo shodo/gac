@@ -8,11 +8,6 @@ import (
 	"github.com/shodo/gac/internal/authz/domain"
 )
 
-const (
-	invalidResourceURNMessage = "invalid resource URN"
-	resourceNotFoundMessage   = "resource not found"
-)
-
 // GetResourceQuery names a resource by the three parts of its URN, as the caller received them.
 type GetResourceQuery struct {
 	Tenant string
