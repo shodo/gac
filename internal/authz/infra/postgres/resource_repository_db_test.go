@@ -539,3 +539,200 @@ func TestDeletedResourceCanBeAddedAgain(t *testing.T) {
 		t.Fatalf("Add after Delete: %v", err)
 	}
 }
+
+func mustPageRequest(t *testing.T, number, size int) domain.ResourcePageRequest {
+	t.Helper()
+	request, err := domain.NewResourcePageRequest(number, size)
+	if err != nil {
+		t.Fatalf("NewResourcePageRequest(%d, %d): %v", number, size, err)
+	}
+	return request
+}
+
+func storeTestURNs(t *testing.T, ctx context.Context, repo *postgres.ResourceRepository, urns ...domain.ResourceURN) {
+	t.Helper()
+	for _, urn := range urns {
+		if err := repo.Add(ctx, mustTestResource(t, urn)); err != nil {
+			t.Fatalf("Add %s: %v", urn, err)
+		}
+	}
+}
+
+func assertPageURNs(t *testing.T, page domain.ResourcePage, want ...domain.ResourceURN) {
+	t.Helper()
+	got := page.Resources()
+	if len(got) != len(want) {
+		t.Fatalf("page holds %d resources, want %d", len(got), len(want))
+	}
+	for i, resource := range got {
+		if resource.URN() != want[i] {
+			t.Errorf("resource %d = %s, want %s", i, resource.URN(), want[i])
+		}
+	}
+}
+
+// TestPartsAreComparedInTurn verifies resources are listed by tenant, then type, then id, each
+// compared byte by byte.
+func TestPartsAreComparedInTurn(t *testing.T) {
+	t.Parallel()
+	// Setup
+	ctx := testContext(t)
+	repo := mustStoreRepository(t, newDatabase(t))
+	beta := mustTestURN(t, "beta", "a", "1")
+	lower := mustTestURN(t, "acme", "document", "2")
+	upper := mustTestURN(t, "acme", "Document", "3")
+	storeTestURNs(t, ctx, repo, beta, lower, upper)
+
+	// SUT
+	page, err := repo.List(ctx, mustPageRequest(t, 1, 10))
+
+	// Assert
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	assertPageURNs(t, page, upper, lower, beta)
+	if page.TotalCount() != 3 {
+		t.Errorf("TotalCount() = %d, want 3", page.TotalCount())
+	}
+}
+
+// TestAShorterPartComesBeforeALongerOneItStarts verifies a part sorts before a longer part that
+// starts with it.
+func TestAShorterPartComesBeforeALongerOneItStarts(t *testing.T) {
+	t.Parallel()
+	// Setup
+	ctx := testContext(t)
+	repo := mustStoreRepository(t, newDatabase(t))
+	longer := mustTestURN(t, "acme", "doc-x", "1")
+	shorter := mustTestURN(t, "acme", "doc", "9")
+	storeTestURNs(t, ctx, repo, longer, shorter)
+
+	// SUT
+	page, err := repo.List(ctx, mustPageRequest(t, 1, 10))
+
+	// Assert
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	assertPageURNs(t, page, shorter, longer)
+}
+
+// TestFirstPage verifies the first page holds the first resources in URN order and reports the
+// total number stored.
+func TestFirstPage(t *testing.T) {
+	t.Parallel()
+	// Setup
+	ctx := testContext(t)
+	repo := mustStoreRepository(t, newDatabase(t))
+	first := mustTestURN(t, "acme", "document", "1")
+	second := mustTestURN(t, "acme", "document", "2")
+	third := mustTestURN(t, "acme", "document", "3")
+	storeTestURNs(t, ctx, repo, first, second, third)
+
+	// SUT
+	page, err := repo.List(ctx, mustPageRequest(t, 1, 2))
+
+	// Assert
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	assertPageURNs(t, page, first, second)
+	if page.TotalCount() != 3 {
+		t.Errorf("TotalCount() = %d, want 3", page.TotalCount())
+	}
+}
+
+// TestLaterPage verifies a later page holds the resources after those on the earlier pages and
+// reports the total number stored.
+func TestLaterPage(t *testing.T) {
+	t.Parallel()
+	// Setup
+	ctx := testContext(t)
+	repo := mustStoreRepository(t, newDatabase(t))
+	first := mustTestURN(t, "acme", "document", "1")
+	second := mustTestURN(t, "acme", "document", "2")
+	third := mustTestURN(t, "acme", "document", "3")
+	storeTestURNs(t, ctx, repo, first, second, third)
+
+	// SUT
+	page, err := repo.List(ctx, mustPageRequest(t, 2, 2))
+
+	// Assert
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	assertPageURNs(t, page, third)
+	if page.TotalCount() != 3 {
+		t.Errorf("TotalCount() = %d, want 3", page.TotalCount())
+	}
+}
+
+// TestPageAfterTheLastOne verifies a page past the end is empty and still reports the total
+// number stored.
+func TestPageAfterTheLastOne(t *testing.T) {
+	t.Parallel()
+	// Setup
+	ctx := testContext(t)
+	repo := mustStoreRepository(t, newDatabase(t))
+	first := mustTestURN(t, "acme", "document", "1")
+	second := mustTestURN(t, "acme", "document", "2")
+	third := mustTestURN(t, "acme", "document", "3")
+	storeTestURNs(t, ctx, repo, first, second, third)
+
+	// SUT
+	page, err := repo.List(ctx, mustPageRequest(t, 3, 2))
+
+	// Assert
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	assertPageURNs(t, page)
+	if page.TotalCount() != 3 {
+		t.Errorf("TotalCount() = %d, want 3", page.TotalCount())
+	}
+}
+
+// TestListingAnEmptyStore verifies listing a store with no resources returns an empty page and a
+// zero total.
+func TestListingAnEmptyStore(t *testing.T) {
+	t.Parallel()
+	// Setup
+	ctx := testContext(t)
+	repo := mustStoreRepository(t, newDatabase(t))
+
+	// SUT
+	page, err := repo.List(ctx, mustPageRequest(t, 1, 10))
+
+	// Assert
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	assertPageURNs(t, page)
+	if page.TotalCount() != 0 {
+		t.Errorf("TotalCount() = %d, want 0", page.TotalCount())
+	}
+}
+
+// TestDatabaseFailureWhileListing verifies a closed pool surfaces as an "other failure" that
+// matches none of the three resource sentinels.
+func TestDatabaseFailureWhileListing(t *testing.T) {
+	t.Parallel()
+	// Setup
+	ctx := testContext(t)
+	pool := newDatabase(t)
+	repo := mustStoreRepository(t, pool)
+	pool.Close()
+
+	// SUT
+	_, err := repo.List(ctx, mustPageRequest(t, 1, 10))
+
+	// Assert
+	if err == nil {
+		t.Fatal("List succeeded with a closed pool")
+	}
+	if errors.Is(err, domain.ErrResourceNotFound) ||
+		errors.Is(err, domain.ErrResourceAlreadyExists) ||
+		errors.Is(err, domain.ErrInvalidResourceURN) {
+		t.Errorf("List error = %v, must be neither not found, already exists nor invalid resource URN", err)
+	}
+}

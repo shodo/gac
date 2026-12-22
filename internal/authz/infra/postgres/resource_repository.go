@@ -19,9 +19,15 @@ const (
 		WHERE urn_tenant = $1 AND urn_type = $2 AND urn_id = $3`
 	deleteResourceSQL = `DELETE FROM resources
 		WHERE urn_tenant = $1 AND urn_type = $2 AND urn_id = $3`
+	countResourcesSQL = `SELECT count(*) FROM resources`
+	listResourcesSQL  = `SELECT urn_tenant, urn_type, urn_id FROM resources
+		ORDER BY urn_tenant, urn_type, urn_id
+		LIMIT $1 OFFSET $2`
 
-	getResourceErrorFormat           = "getting resource %s: %w"
-	invalidStoredResourceErrorFormat = "getting resource %s: stored resource is invalid: %v"
+	getResourceErrorFormat                 = "getting resource %s: %w"
+	invalidStoredResourceErrorFormat       = "getting resource %s: stored resource is invalid: %v"
+	listResourceErrorFormat                = "listing resources: %w"
+	invalidStoredListedResourceErrorFormat = "listing resources: stored resource is invalid: %v"
 )
 
 // ResourceRepository stores resources in PostgreSQL, each under its resource URN.
@@ -96,4 +102,58 @@ func (r *ResourceRepository) Delete(ctx context.Context, urn domain.ResourceURN)
 		return fmt.Errorf("deleting resource %s: %w", urn, domain.ErrResourceNotFound)
 	}
 	return nil
+}
+
+// List returns one page of stored resources in URN order, with the total number stored.
+func (r *ResourceRepository) List(ctx context.Context, request domain.ResourcePageRequest) (domain.ResourcePage, error) {
+	if _, err := domain.NewResourcePageRequest(request.Number(), request.Size()); err != nil {
+		return domain.ResourcePage{}, fmt.Errorf(listResourceErrorFormat, err)
+	}
+
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return domain.ResourcePage{}, fmt.Errorf("listing resources: beginning transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var totalCount int64
+	if err := tx.QueryRow(ctx, countResourcesSQL).Scan(&totalCount); err != nil {
+		return domain.ResourcePage{}, fmt.Errorf("listing resources: counting resources: %w", err)
+	}
+
+	rows, err := tx.Query(ctx, listResourcesSQL, request.Size(), request.Offset())
+	if err != nil {
+		return domain.ResourcePage{}, fmt.Errorf("listing resources: querying page: %w", err)
+	}
+	defer rows.Close()
+
+	resources := make([]*domain.Resource, 0, request.Size())
+	for rows.Next() {
+		var tenant, resourceType, id string
+		if err := rows.Scan(&tenant, &resourceType, &id); err != nil {
+			return domain.ResourcePage{}, fmt.Errorf("listing resources: scanning row: %w", err)
+		}
+		urn, err := domain.NewResourceURN(tenant, resourceType, id)
+		if err != nil {
+			return domain.ResourcePage{}, fmt.Errorf(invalidStoredListedResourceErrorFormat, err)
+		}
+		resource, err := domain.NewResource(urn)
+		if err != nil {
+			return domain.ResourcePage{}, fmt.Errorf(invalidStoredListedResourceErrorFormat, err)
+		}
+		resources = append(resources, resource)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.ResourcePage{}, fmt.Errorf("listing resources: reading rows: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return domain.ResourcePage{}, fmt.Errorf("listing resources: committing transaction: %w", err)
+	}
+
+	page, err := domain.NewResourcePage(resources, totalCount)
+	if err != nil {
+		return domain.ResourcePage{}, fmt.Errorf(listResourceErrorFormat, err)
+	}
+	return page, nil
 }

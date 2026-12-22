@@ -10,6 +10,7 @@ type ResourceRepository interface {
 	Add(ctx context.Context, resource *Resource) error
 	Get(ctx context.Context, urn ResourceURN) (*Resource, error)
 	Delete(ctx context.Context, urn ResourceURN) error
+	List(ctx context.Context, request ResourcePageRequest) (ResourcePage, error)
 }
 
 var (
