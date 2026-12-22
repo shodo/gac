@@ -6,12 +6,13 @@
 //   HEAD_REF    pull_request_target: the pull request's branch, change/<name>
 //   HEAD_REPO   pull_request_target: the repository the branch lives in (owner/name)
 //   REPO        this repository (owner/name)
+//   NEEDS_MODEL 'true' for a workflow that runs a model (factory-implement.yml)
 //   MODEL       the model id the run will use (input, or the FACTORY_IMPLEMENTER_MODEL variable)
 //
-// Runs in the setup job of factory-implement.yml, before any other job: they all take the change
-// and the branch from its outputs (change=<name>, branch=change/<name>), so none of them starts
-// with an invalid name. The workflow starts this job only for the factory:ready label; the
-// branch and repository checks are repeated here so that they are tested.
+// Runs in the setup job of factory-implement.yml and factory-merge.yml, before any other job:
+// they all take the change and the branch from its outputs (change=<name>, branch=change/<name>),
+// so none of them starts with an invalid name. Each workflow starts this job only for its own
+// label; the branch and repository checks are repeated here so that they are tested.
 // Names come from the trigger: printed only through logError, which disarms workflow commands.
 
 import { appendFileSync } from 'node:fs';
@@ -63,7 +64,7 @@ function main() {
     logError(result.error);
     process.exit(1);
   }
-  if (!env.MODEL) {
+  if (env.NEEDS_MODEL === 'true' && !env.MODEL) {
     logError('no model: give the `model` input, or set the repository variable FACTORY_IMPLEMENTER_MODEL');
     process.exit(1);
   }
