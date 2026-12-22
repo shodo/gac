@@ -127,22 +127,83 @@ LIMIT $1 OFFSET $2
 
 ### D4. Use cases
 
-New package `internal/authz/app`, one type per use case, like `internal/health/app.Readiness`:
+New package `internal/authz/app`, one type per use case, like `internal/health/app.Readiness`.
+Each use case takes the caller's raw input, builds the domain values from it, and returns every
+failure either as an `*app.Error` (a failure the caller can act on) or wrapped with the use case's
+context (an unexpected failure). Callers (the HTTP handler today) never validate input or inspect
+domain errors.
 
 ```go
+// errors.go
+// ErrorKind says what kind of failure an Error is, so that each caller can map it to its own
+// protocol (an HTTP status, for the handler).
+type ErrorKind int
+const (
+    KindInvalidInput ErrorKind = iota + 1
+    KindNotFound
+)
+
+// Error is a failure the caller can act on: a kind, a public message that never echoes the input,
+// and the cause, for logs.
+type Error struct { kind ErrorKind; message string; cause error }
+func (e *Error) Kind() ErrorKind
+func (e *Error) Message() string // public text, e.g. "invalid page size"
+func (e *Error) Error() string   // message, then ": " and the cause's text when there is a cause
+func (e *Error) Unwrap() error   // the cause, so errors.Is on domain sentinels still works
+
 // get_resource.go
+// GetResourceQuery names a resource by the three parts of its URN, as the caller received them.
+type GetResourceQuery struct { Tenant, Type, ID string }
+
 // GetResource returns the stored resource with a given resource URN.
 type GetResource struct { repository domain.ResourceRepository }
 func NewGetResource(repository domain.ResourceRepository) (*GetResource, error) // rejects nil
-func (uc *GetResource) Execute(ctx context.Context, urn domain.ResourceURN) (*domain.Resource, error)
+func (uc *GetResource) Execute(ctx context.Context, query GetResourceQuery) (*domain.Resource, error)
 
 // list_resources.go
+// ListResourcesQuery holds the requested page number and size as the caller received them; nil
+// means not given.
+type ListResourcesQuery struct { Page, PageSize *string }
+
+// ListResourcesResult is one page of resources with the page number and size used and the number
+// of resources stored.
+type ListResourcesResult struct { Resources []*domain.Resource; Page, PageSize int; TotalCount int64 }
+
 // ListResources returns one page of stored resources in URN order, with the total count.
 type ListResources struct { repository domain.ResourceRepository }
 func NewListResources(repository domain.ResourceRepository) (*ListResources, error) // rejects nil
-func (uc *ListResources) Execute(ctx context.Context, request domain.ResourcePageRequest) (domain.ResourcePage, error)
+func (uc *ListResources) Execute(ctx context.Context, query ListResourcesQuery) (ListResourcesResult, error)
 ```
 
+- `GetResource.Execute`:
+  - `domain.NewResourceURN(query.Tenant, query.Type, query.ID)` fails → `*Error` of kind
+    `KindInvalidInput`, message `invalid resource URN`, the domain error as cause.
+  - `repository.Get` fails with `domain.ErrResourceNotFound` → `*Error` of kind `KindNotFound`,
+    message `resource not found`.
+  - Any other failure → `fmt.Errorf("getting resource %s: %w", urn, err)`: not an `*Error`, so
+    callers treat it as unexpected. The URN in the text makes the log useful.
+- `ListResources.Execute`:
+  - Defaults `defaultPageNumber = 1` and `defaultPageSize = 100` when `Page` or `PageSize` is nil:
+    which page an unparameterised listing returns is an application rule, not an HTTP one.
+  - `Page` is parsed (`strconv.Atoi`) and checked with `domain.NewResourcePageRequest` before
+    `PageSize`, as the spec requires ("Invalid page is reported first"): a parse error or
+    `domain.ErrInvalidPageNumber` → `*Error` `KindInvalidInput` `invalid page`; then a parse
+    error or `domain.ErrInvalidPageSize` → `*Error` `KindInvalidInput` `invalid page size`.
+  - `repository.List` fails → `fmt.Errorf("listing resources: %w", err)`.
+  - The result carries the page number and size used, defaults included, because the response
+    echoes them.
+- Why the use case owns validation and error classification: the rules ("which input is invalid",
+  "what a missing resource is", "which page by default") are the application's, and every future
+  caller (another protocol, a CLI, a job) must get them identically. The handler only translates
+  HTTP to a query and an `*Error` kind to a status. Alternative: one sentinel per failure in `app`
+  (`ErrInvalidPage`, `ErrResourceNotFound`, …) matched with `errors.Is`; rejected because every
+  handler would need one branch per sentinel and grow with each new rule, while a kind maps to a
+  status once, and the public message travels with the error.
+- Why `*string` in `ListResourcesQuery`: the spec tells "not given" (default) from "given but
+  empty or malformed" (`400`). With `*int` the parsing, and its error, would stay in the handler.
+- Query and result types are plain structs with exported fields: they are input and output data
+  of the use case, with no invariant of their own (the use case validates them). They are the
+  DTOs that "no DTOs until needed" deferred; raw input now needs a shape the domain does not have.
 - One type per use case rather than one application service grouping the reads
   (`ResourceQueries` with `Get` and `List`): each use case gets its own rules as gac grows (who may
   read one resource and who may list them will differ once authorization exists), its own
@@ -152,14 +213,9 @@ func (uc *ListResources) Execute(ctx context.Context, request domain.ResourcePag
   resources"). Every use case exposes a single `Execute` method, so all use cases read the same way
   and the type name says what it does; a specific verb (`getResource.Get`) would repeat the type
   name.
-- Inputs are the domain's value objects (`ResourceURN`, `ResourcePageRequest`), already valid. No
-  input or output DTOs until a use case needs more than one value or a shape the domain does not
-  have.
-- Today both only delegate to the repository; they exist because `AGENTS.md` has handlers call
-  use cases, and they are where authorization of callers will go when the endpoints stop being
-  open. Errors pass through unchanged (wrapped or not, `errors.Is` still works).
 - Both depend on the domain port `domain.ResourceRepository`: `AGENTS.md` puts repository
-  interfaces in `domain`.
+  interfaces in `domain`. Authorization of callers will go in the use cases, as new error kinds,
+  when the endpoints stop being open.
 
 ### D5. HTTP handler
 
@@ -168,11 +224,11 @@ New package `internal/authz/http`, file `resource_handler.go`:
 ```go
 // resourceGetter is the get-resource use case the handler calls.
 type resourceGetter interface {
-    Execute(ctx context.Context, urn domain.ResourceURN) (*domain.Resource, error)
+    Execute(ctx context.Context, query app.GetResourceQuery) (*domain.Resource, error)
 }
 // resourceLister is the list-resources use case the handler calls.
 type resourceLister interface {
-    Execute(ctx context.Context, request domain.ResourcePageRequest) (domain.ResourcePage, error)
+    Execute(ctx context.Context, query app.ListResourcesQuery) (app.ListResourcesResult, error)
 }
 type ResourceHandler struct { getter resourceGetter; lister resourceLister; logger *slog.Logger }
 func NewResourceHandler(getter resourceGetter, lister resourceLister, logger *slog.Logger) *ResourceHandler
@@ -181,7 +237,7 @@ func (h *ResourceHandler) Register(mux *http.ServeMux)
 
 - Routes: `GET /api/v1/resources` and `GET /api/v1/resources/{tenant}/{type}/{id}`. As with the
   health endpoints, a `GET` pattern also matches `HEAD`. `r.PathValue` returns each segment
-  percent-decoded, so `my%3Adoc` arrives as `my:doc` and is rejected by `NewResourceURN`. `/api/v1`
+  percent-decoded, so `my%3Adoc` arrives as `my:doc` and `GetResource` rejects it. `/api/v1`
   versions the public API from its first endpoint.
 - JSON `405` and `404` through fallback routes. `ServeMux` answers a wrong method or an unmatched
   path itself, with a plain-text body. To keep every API answer JSON, `Register` adds three
@@ -206,24 +262,23 @@ func (h *ResourceHandler) Register(mux *http.ServeMux)
     `internal/platform`.
   - Requests outside `/api/v1/` (for example `/unknown`) keep `ServeMux`'s plain-text `404`, as do
     `ServeMux`'s `301` redirects for unclean paths (`//`, `..`).
-- Get: build the URN with `domain.NewResourceURN(tenant, type, id)`; failure → `400
-  {"error":"invalid resource URN"}` (the domain error names the part but echoes no value; the body
-  stays a fixed text so clients match on it). Then `getter.Execute`: `ErrResourceNotFound` → `404
-  {"error":"resource not found"}`; any other error → `500 {"error":"internal error"}`, logged
-  with `ErrorContext` and the error.
-- List:
-  - `page`: absent → 1; `page_size`: absent → `defaultPageSize = 100`. A present value is parsed
-    with `strconv.Atoi`. `page` is parsed and checked first: a parse error, or an
-    `ErrInvalidPageNumber` from `NewResourcePageRequest`, → `400 {"error":"invalid page"}`; then
-    for `page_size`, a parse error or `ErrInvalidPageSize` → `400 {"error":"invalid page size"}`.
-    The ranges stay in the domain, so the handler does not repeat them. Other query parameters are
-    ignored. The parameter is `page_size`, in snake_case like the JSON fields.
-  - Success → `200 {"resources":[…],"page":n,"page_size":s,"total_count":t}`, echoing the page and
-    size used (defaults included) so a data table needs no client-side bookkeeping. `resources` is
-    a non-nil slice so an empty page encodes as `[]`, not `null`. A page past the end is a `200`
-    with no resources, not a `404`: the page exists as a position, it is just empty, and the client
-    learns the total it needs to correct its pager.
-  - Any `lister.Execute` error → `500`, logged.
+- The handler translates only: it builds the use case's query from the request, calls
+  `Execute`, and writes either the result or the error. It neither validates input nor imports a
+  domain error.
+- Get: `GetResourceQuery{Tenant, Type, ID}` from `r.PathValue`.
+- List: `ListResourcesQuery{Page, PageSize}` from the query string: a pointer to the first value
+  when the parameter is present (even empty), nil when absent. Other query parameters are ignored.
+  The parameter is `page_size`, in snake_case like the JSON fields. Success → `200
+  {"resources":[…],"page":n,"page_size":s,"total_count":t}` from `ListResourcesResult`, echoing
+  the page and size used (defaults included) so a data table needs no client-side bookkeeping.
+  `resources` is a non-nil slice so an empty page encodes as `[]`, not `null`. A page past the end
+  is a `200` with no resources, not a `404`: the page exists as a position, it is just empty, and
+  the client learns the total it needs to correct its pager.
+- `writeError(w, r, err)`, the only error path of both routes: `errors.As(err, &appErr)` with
+  kind `KindInvalidInput` → `400`, `KindNotFound` → `404`, body `{"error": appErr.Message()}`, not
+  logged (the client's mistake, not gac's). An `*app.Error` of an unknown kind, or any other
+  error → `500 {"error":"internal error"}`, logged with `ErrorContext` and the error, whose text
+  already holds the use case's context (the URN, for a get).
 - Representation: `resourceBody{URN, Tenant, Type, ID string}` with JSON tags `urn`, `tenant`,
   `type`, `id`, filled from `URN().String()`, `Tenant()`, `Type()`, `ID()`.
 - No authentication middleware: the endpoints are open (spec "open to every caller"). Credentials
@@ -259,20 +314,34 @@ Each scenario at the lowest level that can verify it, named after it:
   part comes before a longer one it starts", "First page", "Later page", "Page after the last
   one", "Listing an empty store", "Database failure while listing" (closed pool). The zero-request
   guard is a unit test in `resource_repository_test.go` with the unused pool.
-- **Use case unit tests** (`internal/authz/app`), one file per use case: nil repository rejected;
-  `Execute` returns what a fake repository returns, errors included (`errors.Is` on the
-  sentinels), and passes the URN or page request to the repository unchanged.
+- **Use case unit tests** (`internal/authz/app`, a fake `domain.ResourceRepository`), one file per
+  use case, plus `errors_test.go` for `Error` (`Error()` with and without a cause, `Unwrap`,
+  `errors.As`). The input rules are verified here, at the lowest level, with the spec's scenario
+  names:
+  - `GetResource`: nil repository rejected; "Forbidden character in a part is rejected",
+    "Encoded separator in a part is rejected" (the decoded `my:doc`) and "Part longer than 64
+    characters is rejected" → `KindInvalidInput` `invalid resource URN`, repository not called;
+    "Unknown resource is not found" → `KindNotFound` `resource not found`; another repository error
+    → not an `*Error`, still `errors.Is` the cause, text holds the URN; success returns the
+    repository's resource for the URN built from the query.
+  - `ListResources`: nil repository rejected; "Default page and page size" (nil fields → request
+    1/100, result echoes them); "Limits are accepted"; "Out-of-range or malformed page is
+    rejected" and "Out-of-range or malformed page size is rejected" (one subtest per value, empty
+    string included) → `KindInvalidInput` with the spec's message, repository not called; "Invalid
+    page is reported first"; a repository error → not an `*Error`, still `errors.Is` the cause;
+    success returns the page's resources and total.
 - **HTTP unit tests** (`internal/authz/http`, `httptest`, a fake `resourceGetter` and a fake
-  `resourceLister`):
-  "Resource fields", "Stored resource is returned", "Unknown resource is not found", the three
-  invalid-part scenarios, "Empty store lists no resources", "Unknown query parameters are
-  ignored", "Default page and page size" (the fake lister asserts number 1 and size 100), "Page after the last
-  one is empty", "Limits are accepted", "Out-of-range or malformed page size is rejected",
-  "Out-of-range or malformed page is rejected", "Invalid page is reported first", "Request without
-  credentials succeeds", "POST to a resource endpoint is rejected", the four "… is not found"
-  scenarios of "Unknown API paths answer a JSON error", "Database failure is reported as an
-  internal error" (each fake returns an error; the test reads a `slog` handler writing to a buffer).
-  Plus: `page` and `page_size` from the query reach the fake lister unchanged.
+  `resourceLister`): the translation and the error mapping, not the input rules.
+  - Queries: path values reach the fake getter unchanged (decoded); `page` and `page_size` reach
+    the fake lister as nil when absent, and as a pointer to the value when present, empty included.
+  - Mapping: a fake returning `*app.Error` of kind `KindInvalidInput` or `KindNotFound` gives
+    `400`/`404` with `{"error": Message()}` and no log; "Database failure is reported as an
+    internal error" (each fake returns a plain error; the body does not contain its text; a
+    `slog` handler writing to a buffer records an error-level entry).
+  - Responses: "Resource fields", "Stored resource is returned", "Empty store lists no resources",
+    "Page after the last one is empty", "Unknown query parameters are ignored", "Request without
+    credentials succeeds", "POST to a resource endpoint is rejected", and the four "… is not found"
+    scenarios of "Unknown API paths answer a JSON error".
 - **Service tests** (`service-tests/resources_test.go`), for what needs the real stack:
   "Resources are listed in URN order", "Path parts are case-sensitive", "Walking every page lists
   every resource once", "Path with a missing segment is not found" (the catch-all is wired), and
@@ -286,9 +355,10 @@ Each scenario at the lowest level that can verify it, named after it:
 
 ## Risks / Trade-offs
 
-- [Open endpoints let anyone enumerate every resource] → Accepted for now, as requested; the
-  use cases (D4) are the place to add authorization, one rule per use case. URNs hold no secrets beyond
-  their names.
+- [Open endpoints let anyone enumerate every resource, and read any tenant's resources] → Accepted
+  for now, as requested: gac has never been released, and no release happens before the change
+  that adds authentication and the tenant check. The use cases (D4) are the place for that check,
+  as a new error kind. URNs hold no secrets beyond their names.
 - [Pages shift when resources change between requests: a resource added before the current page
   pushes one resource onto the next page, so the client sees it twice; a resource deleted before
   it pulls one back, so the client never sees it] → Accepted: a data table re-reads the page it
