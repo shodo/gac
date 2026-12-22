@@ -39,7 +39,7 @@ service-test: image
 	@$(REMOVE_TEST_CONTAINERS)
 	$(COMPOSE) up -d --wait
 	@status=0; \
-	GAC_SERVICE_TEST_IMAGE=$(IMAGE) go test -tags servicetest -count=1 ./service-tests/... ./internal/authz/infra/postgres/... || status=$$?; \
+	GAC_SERVICE_TEST_IMAGE=$(IMAGE) go test -tags servicetest -count=1 ./service-tests/... ./internal/.../infra/... || status=$$?; \
 	$(REMOVE_TEST_CONTAINERS); \
 	$(COMPOSE) down -v; \
 	exit $$status

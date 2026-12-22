@@ -5,7 +5,12 @@ context: |
   Follow the conventions in AGENTS.md at the repository root.
 
 rules:
+  specs:
+    - "Every scenario describes behaviour of gac's code. Do not write scenarios that only restate a guarantee of Go or its standard library."
   tasks:
+    # The implementer may not change protected paths (.factory/scripts/lib/rules.mjs): a change
+    # that needs one waits for a separate pull request made by a person.
+    - "Never write a task that changes a protected path: openspec/ (outside this change's own directory), AGENTS.md, CLAUDE.md, Makefile, go.work, .gitattributes, .golangci*, scripts/, .github/, .factory/, .agents/. If the change needs one, name it in design.md as a prerequisite: a person makes it in a separate pull request, merged before the change is implemented."
     # The implementer agent may run only make, go, gofmt and git; the factory workflow runs
     # openspec validate itself after the agent.
     - "The final verification task runs `make check`, `make service-test`, and `git fetch` then `make check-branch-name`. Do not list `openspec validate` in any task: the factory workflow validates the change, and the implementer cannot run the OpenSpec CLI."
