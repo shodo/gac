@@ -20,7 +20,8 @@ const (
 	deleteResourceSQL = `DELETE FROM resources
 		WHERE urn_tenant = $1 AND urn_type = $2 AND urn_id = $3`
 
-	getResourceErrorFormat = "getting resource %s: %w"
+	getResourceErrorFormat           = "getting resource %s: %w"
+	invalidStoredResourceErrorFormat = "getting resource %s: stored resource is invalid: %v"
 )
 
 // ResourceRepository stores resources in PostgreSQL, each under its resource URN.
@@ -73,11 +74,11 @@ func (r *ResourceRepository) Get(ctx context.Context, urn domain.ResourceURN) (*
 	}
 	storedURN, err := domain.NewResourceURN(tenant, resourceType, id)
 	if err != nil {
-		return nil, fmt.Errorf(getResourceErrorFormat, urn, err)
+		return nil, fmt.Errorf(invalidStoredResourceErrorFormat, urn, err)
 	}
 	resource, err := domain.NewResource(storedURN)
 	if err != nil {
-		return nil, fmt.Errorf(getResourceErrorFormat, urn, err)
+		return nil, fmt.Errorf(invalidStoredResourceErrorFormat, urn, err)
 	}
 	return resource, nil
 }

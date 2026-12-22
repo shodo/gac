@@ -4,85 +4,16 @@ package postgres_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
-	"net/url"
-	"os"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/shodo/gac/internal/authz/domain"
 	"github.com/shodo/gac/internal/authz/infra/postgres"
-	platformpostgres "github.com/shodo/gac/internal/platform/postgres"
 )
 
-const (
-	defaultAdminURL = "postgres://gac:gac@localhost:55432/gac?sslmode=disable"
-	adminTimeout    = 30 * time.Second
-)
-
-func adminURL() string {
-	if u := os.Getenv("GAC_SERVICE_TEST_DATABASE_URL"); u != "" {
-		return u
-	}
-	return defaultAdminURL
-}
-
-// newDatabase creates an empty database, opens it and applies every migration, then drops it when
-// the test ends.
-func newDatabase(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	suffix := make([]byte, 6)
-	if _, err := rand.Read(suffix); err != nil {
-		t.Fatal(err)
-	}
-	name := "gac_test_" + hex.EncodeToString(suffix)
-	adminExec(t, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize())
-	t.Cleanup(func() { dropDatabase(t, name) })
-
-	u, err := url.Parse(adminURL())
-	if err != nil {
-		t.Fatalf("parsing admin URL: %v", err)
-	}
-	u.Path = "/" + name
-
-	ctx, cancel := context.WithTimeout(context.Background(), adminTimeout)
-	defer cancel()
-	pool, err := platformpostgres.Open(ctx, u.String())
-	if err != nil {
-		t.Fatalf("opening test database %s: %v", name, err)
-	}
-	t.Cleanup(pool.Close)
-	if _, err := platformpostgres.Migrate(ctx, pool); err != nil {
-		t.Fatalf("migrating test database %s: %v", name, err)
-	}
-	return pool
-}
-
-func dropDatabase(t *testing.T, name string) {
-	t.Helper()
-	adminExec(t, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)")
-}
-
-func adminExec(t *testing.T, sql string) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), adminTimeout)
-	defer cancel()
-	conn, err := pgx.Connect(ctx, adminURL())
-	if err != nil {
-		t.Fatalf("connecting to the test PostgreSQL (is `docker compose up` running?): %v", err)
-	}
-	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, sql); err != nil {
-		t.Fatalf("%s: %v", sql, err)
-	}
-}
-
+// TestDatabaseRefusesAPartThatIsTooLong verifies the database enforces the 64-character limit on
+// each URN part even for writes that bypass the domain, so every stored row stays loadable.
 func TestDatabaseRefusesAPartThatIsTooLong(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("a", 65)
@@ -96,12 +27,16 @@ func TestDatabaseRefusesAPartThatIsTooLong(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			// Setup
 			pool := newDatabase(t)
-			ctx, cancel := context.WithTimeout(context.Background(), adminTimeout)
-			defer cancel()
+			ctx := testContext(t)
+
+			// SUT
 			_, err := pool.Exec(ctx,
 				"INSERT INTO resources (urn_tenant, urn_type, urn_id) VALUES ($1, $2, $3)",
 				tc.tenant, tc.typeName, tc.id)
+
+			// Assert
 			if err == nil {
 				t.Fatal("database accepted a part longer than 64 characters")
 			}
@@ -109,6 +44,8 @@ func TestDatabaseRefusesAPartThatIsTooLong(t *testing.T) {
 	}
 }
 
+// TestDatabaseRefusesAnEmptyPart verifies the database enforces the minimum length of one on each
+// URN part even for writes that bypass the domain.
 func TestDatabaseRefusesAnEmptyPart(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -121,12 +58,16 @@ func TestDatabaseRefusesAnEmptyPart(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			// Setup
 			pool := newDatabase(t)
-			ctx, cancel := context.WithTimeout(context.Background(), adminTimeout)
-			defer cancel()
+			ctx := testContext(t)
+
+			// SUT
 			_, err := pool.Exec(ctx,
 				"INSERT INTO resources (urn_tenant, urn_type, urn_id) VALUES ($1, $2, $3)",
 				tc.tenant, tc.typeName, tc.id)
+
+			// Assert
 			if err == nil {
 				t.Fatal("database accepted an empty part")
 			}
@@ -134,104 +75,85 @@ func TestDatabaseRefusesAnEmptyPart(t *testing.T) {
 	}
 }
 
+// TestDatabaseRefusesADuplicateURN verifies the unique constraint over the three URN parts refuses
+// a second row with the same URN written directly to the database.
 func TestDatabaseRefusesADuplicateURN(t *testing.T) {
 	t.Parallel()
+	// Setup
 	pool := newDatabase(t)
-	ctx, cancel := context.WithTimeout(context.Background(), adminTimeout)
-	defer cancel()
+	ctx := testContext(t)
 	if _, err := pool.Exec(ctx,
 		"INSERT INTO resources (urn_tenant, urn_type, urn_id) VALUES ($1, $2, $3)",
 		"acme", "document", "42"); err != nil {
 		t.Fatalf("inserting first resource: %v", err)
 	}
-	if _, err := pool.Exec(ctx,
+
+	// SUT
+	_, err := pool.Exec(ctx,
 		"INSERT INTO resources (urn_tenant, urn_type, urn_id) VALUES ($1, $2, $3)",
-		"acme", "document", "42"); err == nil {
+		"acme", "document", "42")
+
+	// Assert
+	if err == nil {
 		t.Fatal("database accepted a duplicate URN")
 	}
 }
 
-func TestResourcesGetDistinctUUIDv7IDs(t *testing.T) {
+// TestResourcesInsertedInSequenceGetIncreasingUUIDv7IDs verifies two inserts on one connection get
+// UUID version 7 ids that increase in insertion order. Version 7 ids sort by insertion time so
+// internal queries can order by id without a timestamp column; PostgreSQL guarantees the order only
+// within a session, so both inserts use the same connection.
+func TestResourcesInsertedInSequenceGetIncreasingUUIDv7IDs(t *testing.T) {
 	t.Parallel()
+	// Setup
 	pool := newDatabase(t)
-	ctx, cancel := context.WithTimeout(context.Background(), adminTimeout)
-	defer cancel()
-	if _, err := pool.Exec(ctx,
-		"INSERT INTO resources (urn_tenant, urn_type, urn_id) VALUES ($1, $2, $3), ($4, $5, $6)",
-		"acme", "document", "1", "acme", "document", "2"); err != nil {
-		t.Fatalf("inserting resources: %v", err)
-	}
-	rows, err := pool.Query(ctx,
-		"SELECT id::text, uuid_extract_version(id) FROM resources")
+	ctx := testContext(t)
+	conn, err := pool.Acquire(ctx)
 	if err != nil {
-		t.Fatalf("querying resources: %v", err)
+		t.Fatalf("acquiring connection: %v", err)
 	}
-	defer rows.Close()
-	ids := make(map[string]bool)
-	count := 0
-	for rows.Next() {
-		var id string
-		var version int
-		if err := rows.Scan(&id, &version); err != nil {
-			t.Fatalf("scanning row: %v", err)
-		}
-		count++
-		if ids[id] {
-			t.Errorf("duplicate id %s", id)
-		}
-		ids[id] = true
-		if version != 7 {
-			t.Errorf("id %s has UUID version %d, want 7", id, version)
-		}
+	defer conn.Release()
+
+	// SUT
+	var firstID, secondID string
+	var firstVersion, secondVersion int
+	if err := conn.QueryRow(ctx,
+		"INSERT INTO resources (urn_tenant, urn_type, urn_id) VALUES ($1, $2, $3) RETURNING id::text, uuid_extract_version(id)",
+		"acme", "document", "1").Scan(&firstID, &firstVersion); err != nil {
+		t.Fatalf("inserting first resource: %v", err)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("reading rows: %v", err)
+	if err := conn.QueryRow(ctx,
+		"INSERT INTO resources (urn_tenant, urn_type, urn_id) VALUES ($1, $2, $3) RETURNING id::text, uuid_extract_version(id)",
+		"acme", "document", "2").Scan(&secondID, &secondVersion); err != nil {
+		t.Fatalf("inserting second resource: %v", err)
 	}
-	if count != 2 {
-		t.Fatalf("got %d resources, want 2", count)
+
+	// Assert
+	if firstVersion != 7 {
+		t.Errorf("first id %s has UUID version %d, want 7", firstID, firstVersion)
+	}
+	if secondVersion != 7 {
+		t.Errorf("second id %s has UUID version %d, want 7", secondID, secondVersion)
+	}
+	if firstID >= secondID {
+		t.Errorf("ids did not increase: first %s, second %s", firstID, secondID)
 	}
 }
 
-func mustTestURN(t *testing.T, tenant, resourceType, id string) domain.ResourceURN {
-	t.Helper()
-	urn, err := domain.NewResourceURN(tenant, resourceType, id)
-	if err != nil {
-		t.Fatalf("NewResourceURN(%q, %q, %q): %v", tenant, resourceType, id, err)
-	}
-	return urn
-}
-
-func mustTestResource(t *testing.T, urn domain.ResourceURN) *domain.Resource {
-	t.Helper()
-	resource, err := domain.NewResource(urn)
-	if err != nil {
-		t.Fatalf("NewResource: %v", err)
-	}
-	return resource
-}
-
-func mustStoreRepository(t *testing.T, pool *pgxpool.Pool) *postgres.ResourceRepository {
-	t.Helper()
-	repo, err := postgres.NewResourceRepository(pool)
-	if err != nil {
-		t.Fatalf("NewResourceRepository: %v", err)
-	}
-	return repo
-}
-
-func testContext(t *testing.T) context.Context {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), adminTimeout)
-	t.Cleanup(cancel)
-	return ctx
-}
-
+// TestAddedResourceCanBeRetrieved verifies a stored resource can be retrieved by its URN, so
+// adding persists exactly that resource.
 func TestAddedResourceCanBeRetrieved(t *testing.T) {
 	t.Parallel()
+	// Setup
 	ctx := testContext(t)
 	repo := mustStoreRepository(t, newDatabase(t))
 	urn := mustTestURN(t, "acme", "document", "42")
-	if err := repo.Add(ctx, mustTestResource(t, urn)); err != nil {
+
+	// SUT
+	err := repo.Add(ctx, mustTestResource(t, urn))
+
+	// Assert
+	if err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 	got, err := repo.Get(ctx, urn)
@@ -243,15 +165,22 @@ func TestAddedResourceCanBeRetrieved(t *testing.T) {
 	}
 }
 
+// TestAddingAStoredURNIsRejected verifies adding a resource whose URN is already stored fails with
+// "resource already exists" and leaves the stored resource unchanged.
 func TestAddingAStoredURNIsRejected(t *testing.T) {
 	t.Parallel()
+	// Setup
 	ctx := testContext(t)
 	repo := mustStoreRepository(t, newDatabase(t))
 	urn := mustTestURN(t, "acme", "document", "42")
 	if err := repo.Add(ctx, mustTestResource(t, urn)); err != nil {
 		t.Fatalf("first Add: %v", err)
 	}
+
+	// SUT
 	err := repo.Add(ctx, mustTestResource(t, urn))
+
+	// Assert
 	if !errors.Is(err, domain.ErrResourceAlreadyExists) {
 		t.Fatalf("second Add error = %v, want ErrResourceAlreadyExists", err)
 	}
@@ -264,15 +193,19 @@ func TestAddingAStoredURNIsRejected(t *testing.T) {
 	}
 }
 
+// TestConcurrentAddsOfTheSameURN verifies two simultaneous adds of one URN yield exactly one
+// success and one "resource already exists" without relying on PostgreSQL error codes.
 func TestConcurrentAddsOfTheSameURN(t *testing.T) {
 	t.Parallel()
+	// Setup
 	ctx := testContext(t)
 	repo := mustStoreRepository(t, newDatabase(t))
 	urn := mustTestURN(t, "acme", "document", "42")
 	resource := mustTestResource(t, urn)
-
 	start := make(chan struct{})
 	results := make(chan error, 2)
+
+	// SUT
 	for range 2 {
 		go func() {
 			<-start
@@ -281,6 +214,7 @@ func TestConcurrentAddsOfTheSameURN(t *testing.T) {
 	}
 	close(start)
 
+	// Assert
 	succeeded := 0
 	duplicates := 0
 	for range 2 {
@@ -299,8 +233,11 @@ func TestConcurrentAddsOfTheSameURN(t *testing.T) {
 	}
 }
 
+// TestURNsDifferingOnlyInCaseAreDistinctResources verifies URN parts compare case-sensitively, so
+// URNs that differ only in case can both be stored and retrieved by their own URN.
 func TestURNsDifferingOnlyInCaseAreDistinctResources(t *testing.T) {
 	t.Parallel()
+	// Setup
 	ctx := testContext(t)
 	repo := mustStoreRepository(t, newDatabase(t))
 	lower := mustTestURN(t, "acme", "document", "42")
@@ -308,7 +245,12 @@ func TestURNsDifferingOnlyInCaseAreDistinctResources(t *testing.T) {
 	if err := repo.Add(ctx, mustTestResource(t, lower)); err != nil {
 		t.Fatalf("Add lower: %v", err)
 	}
-	if err := repo.Add(ctx, mustTestResource(t, upper)); err != nil {
+
+	// SUT
+	err := repo.Add(ctx, mustTestResource(t, upper))
+
+	// Assert
+	if err != nil {
 		t.Fatalf("Add upper: %v", err)
 	}
 	gotLower, err := repo.Get(ctx, lower)
@@ -327,13 +269,21 @@ func TestURNsDifferingOnlyInCaseAreDistinctResources(t *testing.T) {
 	}
 }
 
+// TestPartsOfMaximumLengthAreStored verifies all three parts at the 64-character domain limit
+// round-trip through the database columns.
 func TestPartsOfMaximumLengthAreStored(t *testing.T) {
 	t.Parallel()
+	// Setup
 	ctx := testContext(t)
 	repo := mustStoreRepository(t, newDatabase(t))
 	long := strings.Repeat("a", 64)
 	urn := mustTestURN(t, long, long, long)
-	if err := repo.Add(ctx, mustTestResource(t, urn)); err != nil {
+
+	// SUT
+	err := repo.Add(ctx, mustTestResource(t, urn))
+
+	// Assert
+	if err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 	got, err := repo.Get(ctx, urn)
@@ -345,12 +295,19 @@ func TestPartsOfMaximumLengthAreStored(t *testing.T) {
 	}
 }
 
+// TestUnknownURNIsNotFound verifies Get reports a missing URN as "resource not found" and returns
+// no resource.
 func TestUnknownURNIsNotFound(t *testing.T) {
 	t.Parallel()
+	// Setup
 	ctx := testContext(t)
 	repo := mustStoreRepository(t, newDatabase(t))
 	urn := mustTestURN(t, "acme", "document", "404")
+
+	// SUT
 	got, err := repo.Get(ctx, urn)
+
+	// Assert
 	if !errors.Is(err, domain.ErrResourceNotFound) {
 		t.Fatalf("Get error = %v, want ErrResourceNotFound", err)
 	}
@@ -359,8 +316,11 @@ func TestUnknownURNIsNotFound(t *testing.T) {
 	}
 }
 
+// TestOnlyTheRequestedResourceIsReturned verifies Get returns exactly the resource whose URN was
+// requested and not another stored resource.
 func TestOnlyTheRequestedResourceIsReturned(t *testing.T) {
 	t.Parallel()
+	// Setup
 	ctx := testContext(t)
 	repo := mustStoreRepository(t, newDatabase(t))
 	first := mustTestURN(t, "acme", "document", "1")
@@ -371,7 +331,11 @@ func TestOnlyTheRequestedResourceIsReturned(t *testing.T) {
 	if err := repo.Add(ctx, mustTestResource(t, second)); err != nil {
 		t.Fatalf("Add second: %v", err)
 	}
+
+	// SUT
 	got, err := repo.Get(ctx, second)
+
+	// Assert
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
@@ -380,24 +344,130 @@ func TestOnlyTheRequestedResourceIsReturned(t *testing.T) {
 	}
 }
 
+// TestDatabaseFailureIsNotReportedAsNotFound verifies a closed pool surfaces as an "other failure"
+// that matches none of the three domain sentinels.
 func TestDatabaseFailureIsNotReportedAsNotFound(t *testing.T) {
 	t.Parallel()
+	// Setup
 	ctx := testContext(t)
 	pool := newDatabase(t)
 	repo := mustStoreRepository(t, pool)
 	pool.Close()
 	urn := mustTestURN(t, "acme", "document", "404")
+
+	// SUT
 	_, err := repo.Get(ctx, urn)
+
+	// Assert
 	if err == nil {
 		t.Fatal("Get succeeded with a closed pool")
 	}
-	if errors.Is(err, domain.ErrResourceNotFound) || errors.Is(err, domain.ErrResourceAlreadyExists) {
-		t.Errorf("Get error = %v, must be neither not found nor already exists", err)
+	if errors.Is(err, domain.ErrResourceNotFound) ||
+		errors.Is(err, domain.ErrResourceAlreadyExists) ||
+		errors.Is(err, domain.ErrInvalidResourceURN) {
+		t.Errorf("Get error = %v, must be neither not found, already exists nor invalid resource URN", err)
 	}
 }
 
+// TestErrorsAreNotMixed verifies each failing operation returns an error of exactly the kind the
+// spec lists and of no other kind, so callers can map one outcome per failure.
+func TestErrorsAreNotMixed(t *testing.T) {
+	t.Parallel()
+	unknown := mustTestURN(t, "acme", "document", "404")
+	stored := mustTestURN(t, "acme", "document", "42")
+	storedResource := mustTestResource(t, stored)
+	sentinels := []struct {
+		name string
+		err  error
+	}{
+		{"resource not found", domain.ErrResourceNotFound},
+		{"resource already exists", domain.ErrResourceAlreadyExists},
+		{"invalid resource URN", domain.ErrInvalidResourceURN},
+	}
+	type operation func(context.Context, *postgres.ResourceRepository) error
+	cases := []struct {
+		name string
+		run  operation
+		want error
+	}{
+		{
+			name: "get unknown URN",
+			run: func(ctx context.Context, repo *postgres.ResourceRepository) error {
+				_, err := repo.Get(ctx, unknown)
+				return err
+			},
+			want: domain.ErrResourceNotFound,
+		},
+		{
+			name: "delete unknown URN",
+			run: func(ctx context.Context, repo *postgres.ResourceRepository) error {
+				return repo.Delete(ctx, unknown)
+			},
+			want: domain.ErrResourceNotFound,
+		},
+		{
+			name: "add already stored URN",
+			run: func(ctx context.Context, repo *postgres.ResourceRepository) error {
+				return repo.Add(ctx, storedResource)
+			},
+			want: domain.ErrResourceAlreadyExists,
+		},
+		{
+			name: "get empty URN",
+			run: func(ctx context.Context, repo *postgres.ResourceRepository) error {
+				_, err := repo.Get(ctx, domain.ResourceURN{})
+				return err
+			},
+			want: domain.ErrInvalidResourceURN,
+		},
+		{
+			name: "delete empty URN",
+			run: func(ctx context.Context, repo *postgres.ResourceRepository) error {
+				return repo.Delete(ctx, domain.ResourceURN{})
+			},
+			want: domain.ErrInvalidResourceURN,
+		},
+		{
+			name: "add empty URN",
+			run: func(ctx context.Context, repo *postgres.ResourceRepository) error {
+				return repo.Add(ctx, &domain.Resource{})
+			},
+			want: domain.ErrInvalidResourceURN,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Setup
+			ctx := testContext(t)
+			repo := mustStoreRepository(t, newDatabase(t))
+			if err := repo.Add(ctx, storedResource); err != nil {
+				t.Fatalf("storing resource: %v", err)
+			}
+
+			// SUT
+			err := tc.run(ctx, repo)
+
+			// Assert
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("error = %v, want %v", err, tc.want)
+			}
+			for _, other := range sentinels {
+				if other.err == tc.want {
+					continue
+				}
+				if errors.Is(err, other.err) {
+					t.Errorf("error = %v, must not match %s", err, other.name)
+				}
+			}
+		})
+	}
+}
+
+// TestDeletedResourceIsNoLongerFound verifies Delete removes the requested resource and no other:
+// two resources are stored so the test can check the other one still exists.
 func TestDeletedResourceIsNoLongerFound(t *testing.T) {
 	t.Parallel()
+	// Setup
 	ctx := testContext(t)
 	repo := mustStoreRepository(t, newDatabase(t))
 	first := mustTestURN(t, "acme", "document", "1")
@@ -408,7 +478,12 @@ func TestDeletedResourceIsNoLongerFound(t *testing.T) {
 	if err := repo.Add(ctx, mustTestResource(t, second)); err != nil {
 		t.Fatalf("Add second: %v", err)
 	}
-	if err := repo.Delete(ctx, first); err != nil {
+
+	// SUT
+	err := repo.Delete(ctx, first)
+
+	// Assert
+	if err != nil {
 		t.Fatalf("Delete first: %v", err)
 	}
 	if _, err := repo.Get(ctx, first); !errors.Is(err, domain.ErrResourceNotFound) {
@@ -423,18 +498,29 @@ func TestDeletedResourceIsNoLongerFound(t *testing.T) {
 	}
 }
 
+// TestDeletingAnUnknownURNIsRejected verifies Delete fails with "resource not found" when no
+// resource is stored under the given URN.
 func TestDeletingAnUnknownURNIsRejected(t *testing.T) {
 	t.Parallel()
+	// Setup
 	ctx := testContext(t)
 	repo := mustStoreRepository(t, newDatabase(t))
 	urn := mustTestURN(t, "acme", "document", "404")
-	if err := repo.Delete(ctx, urn); !errors.Is(err, domain.ErrResourceNotFound) {
+
+	// SUT
+	err := repo.Delete(ctx, urn)
+
+	// Assert
+	if !errors.Is(err, domain.ErrResourceNotFound) {
 		t.Fatalf("Delete error = %v, want ErrResourceNotFound", err)
 	}
 }
 
+// TestDeletedResourceCanBeAddedAgain verifies Delete frees the URN, so a resource can be added
+// again after it was deleted.
 func TestDeletedResourceCanBeAddedAgain(t *testing.T) {
 	t.Parallel()
+	// Setup
 	ctx := testContext(t)
 	repo := mustStoreRepository(t, newDatabase(t))
 	urn := mustTestURN(t, "acme", "document", "42")
@@ -444,7 +530,12 @@ func TestDeletedResourceCanBeAddedAgain(t *testing.T) {
 	if err := repo.Delete(ctx, urn); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if err := repo.Add(ctx, mustTestResource(t, urn)); err != nil {
+
+	// SUT
+	err := repo.Add(ctx, mustTestResource(t, urn))
+
+	// Assert
+	if err != nil {
 		t.Fatalf("Add after Delete: %v", err)
 	}
 }

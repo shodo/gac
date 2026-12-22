@@ -1,37 +1,20 @@
 package postgres_test
 
 import (
-	"context"
 	"errors"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/shodo/gac/internal/authz/domain"
 	"github.com/shodo/gac/internal/authz/infra/postgres"
 )
 
-func newUnusedPool(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-	pool, err := pgxpool.New(context.Background(), "postgres://gac:gac@127.0.0.1:1/gac?sslmode=disable")
-	if err != nil {
-		t.Fatalf("creating unused pool: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	return pool
-}
-
-func mustRepository(t *testing.T) *postgres.ResourceRepository {
-	t.Helper()
-	repo, err := postgres.NewResourceRepository(newUnusedPool(t))
-	if err != nil {
-		t.Fatalf("NewResourceRepository: %v", err)
-	}
-	return repo
-}
-
+// TestNewResourceRepositoryRejectsNilPool verifies the constructor rejects a nil pool, so the
+// repository always has a pool to query.
 func TestNewResourceRepositoryRejectsNilPool(t *testing.T) {
+	// SUT
 	repo, err := postgres.NewResourceRepository(nil)
+
+	// Assert
 	if err == nil {
 		t.Fatal("NewResourceRepository accepted a nil pool")
 	}
@@ -40,16 +23,32 @@ func TestNewResourceRepositoryRejectsNilPool(t *testing.T) {
 	}
 }
 
+// TestAddRejectsNilResource verifies Add rejects a nil resource before touching the database.
 func TestAddRejectsNilResource(t *testing.T) {
+	// Setup
+	ctx := testContext(t)
 	repo := mustRepository(t)
-	if err := repo.Add(context.Background(), nil); err == nil {
+
+	// SUT
+	err := repo.Add(ctx, nil)
+
+	// Assert
+	if err == nil {
 		t.Fatal("Add accepted a nil resource")
 	}
 }
 
+// TestAddRejectsZeroURN verifies Add rejects a resource with a zero URN as an invalid resource URN
+// before touching the database.
 func TestAddRejectsZeroURN(t *testing.T) {
+	// Setup
+	ctx := testContext(t)
 	repo := mustRepository(t)
-	err := repo.Add(context.Background(), &domain.Resource{})
+
+	// SUT
+	err := repo.Add(ctx, &domain.Resource{})
+
+	// Assert
 	if err == nil {
 		t.Fatal("Add accepted a resource with a zero URN")
 	}
@@ -58,9 +57,17 @@ func TestAddRejectsZeroURN(t *testing.T) {
 	}
 }
 
+// TestGetRejectsZeroURN verifies Get rejects a zero URN as an invalid resource URN before touching
+// the database.
 func TestGetRejectsZeroURN(t *testing.T) {
+	// Setup
+	ctx := testContext(t)
 	repo := mustRepository(t)
-	resource, err := repo.Get(context.Background(), domain.ResourceURN{})
+
+	// SUT
+	resource, err := repo.Get(ctx, domain.ResourceURN{})
+
+	// Assert
 	if err == nil {
 		t.Fatal("Get accepted a zero URN")
 	}
@@ -72,9 +79,17 @@ func TestGetRejectsZeroURN(t *testing.T) {
 	}
 }
 
+// TestDeleteRejectsZeroURN verifies Delete rejects a zero URN as an invalid resource URN before
+// touching the database.
 func TestDeleteRejectsZeroURN(t *testing.T) {
+	// Setup
+	ctx := testContext(t)
 	repo := mustRepository(t)
-	err := repo.Delete(context.Background(), domain.ResourceURN{})
+
+	// SUT
+	err := repo.Delete(ctx, domain.ResourceURN{})
+
+	// Assert
 	if err == nil {
 		t.Fatal("Delete accepted a zero URN")
 	}

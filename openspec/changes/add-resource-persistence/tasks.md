@@ -58,23 +58,23 @@ Tests are black-box (`<package>_test`) and named after the spec scenarios.
 
 ## 4. Test review fixes
 
-- [ ] 4.1 Delete `internal/authz/domain/resource_repository_test.go`, which contains only
+- [x] 4.1 Delete `internal/authz/domain/resource_repository_test.go`, which contains only
   `TestErrorsAreToldApart` (design D5), and add the adapter test `TestErrorsAreNotMixed` for
   "Errors are not mixed" (design D6); extend `TestDatabaseFailureIsNotReportedAsNotFound` to check
   that the error is not `ErrInvalidResourceURN` either; `make check` and `make service-test` pass
-- [ ] 4.2 Move the adapter test helpers to `helpers_test.go` and `helpers_db_test.go`, use
+- [x] 4.2 Move the adapter test helpers to `helpers_test.go` and `helpers_db_test.go`, use
   `testContext(t)` in every test, and explain in a comment on `newUnusedPool` that nothing listens
   on its port because those tests must never reach a database (design D4, D6); `make check` and
   `make service-test` pass
-- [ ] 4.3 Replace `TestResourcesGetDistinctUUIDv7IDs` with
+- [x] 4.3 Replace `TestResourcesGetDistinctUUIDv7IDs` with
   `TestResourcesInsertedInSequenceGetIncreasingUUIDv7IDs` (design D6), with a comment saying why
   version 7 (design D2); `make service-test` passes
-- [ ] 4.4 Give every test in the adapter's `resource_repository_test.go` and
+- [x] 4.4 Give every test in the adapter's `resource_repository_test.go` and
   `resource_repository_db_test.go` its what-and-why comment and the `// Setup`, `// SUT` and
   `// Assert` sections (design D6); for example, `TestDeletedResourceIsNoLongerFound` stores two
   resources because Delete must not remove more than asked; `make check` and `make service-test`
   pass
-- [ ] 4.5 In `Get`, when the URN or the resource cannot be rebuilt from the stored row, return an
+- [x] 4.5 In `Get`, when the URN or the resource cannot be rebuilt from the stored row, return an
   error that keeps the cause's message but does not wrap `ErrInvalidResourceURN` (design D3);
   `make check` and `make service-test` pass
 
