@@ -34,12 +34,17 @@ look for ways around these limits.
 
 Never run `git push`: the workflow pushes your commits after checking them.
 
+Never run `openspec` either, not even `openspec validate`: the workflow validates the change after
+you finish. If a task's verification includes it, run the rest of that verification, mark the task
+done when the rest passes, and do not mention the skipped command in your final message.
+
 ## Files you must not change
 
 - Anything in `openspec/` except the checkboxes in `openspec/changes/${CHANGE}/tasks.md`. In
   particular, never edit the proposal, the design or the specs to fit your implementation.
-- `AGENTS.md`, `CLAUDE.md`, `Makefile`, `scripts/`, `.github/`, `.factory/`, `.agents/`.
-- Existing migrations in `migrations/`.
+- `AGENTS.md`, `CLAUDE.md`, `Makefile`, `go.work`, `.golangci.yml`, `.golangci/`, `scripts/`,
+  `.github/`, `.factory/`, `.agents/`.
+- Existing SQL migrations (`migrations/*.sql`). Adding a new migration is allowed.
 
 The workflow rejects your work if you change any of them.
 

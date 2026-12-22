@@ -4,6 +4,12 @@ context: |
   Write all OpenSpec artifacts in English.
   Follow the conventions in AGENTS.md at the repository root.
 
+rules:
+  tasks:
+    # The implementer agent may run only make, go, gofmt and git; the factory workflow runs
+    # openspec validate itself after the agent.
+    - "The final verification task runs `make check`, `make service-test`, and `git fetch` then `make check-branch-name`. Do not list `openspec validate` in any task: the factory workflow validates the change, and the implementer cannot run the OpenSpec CLI."
+
 # Project context (optional)
 # Add only constraints that should guide OpenSpec artifacts and workflows.
 # Include constraints an agent cannot infer by reading the code.
