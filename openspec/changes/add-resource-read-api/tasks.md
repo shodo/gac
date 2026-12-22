@@ -94,7 +94,7 @@ sections used by the existing adapter tests.
 
 ## 6. Final verification
 
-- [ ] 6.1 Run `make check`, `make service-test`, `git fetch && make check-branch-name` and
+- [x] 6.1 Run `make check`, `make service-test`, `git fetch && make check-branch-name` and
   `openspec validate add-resource-read-api --strict`; all pass. Check that every scenario in
   `specs/resource-api/spec.md` and `specs/resources/spec.md` has a test named after it, that
   `internal/authz/domain` imports only standard library packages, and that `go.mod` gained no
