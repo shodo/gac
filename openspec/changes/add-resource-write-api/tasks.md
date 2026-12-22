@@ -7,11 +7,11 @@ when `make check` passes.
 
 ## 1. Use cases
 
-- [ ] 1.1 Add `KindAlreadyExists` to `internal/authz/app/errors.go`, accept it in `NewError`, and
+- [x] 1.1 Add `KindAlreadyExists` to `internal/authz/app/errors.go`, accept it in `NewError`, and
   move the public message constants there with the new `resourceAlreadyExistsMessage` (design D1);
   verify with a unit test in `errors_test.go` that `NewError` accepts `KindAlreadyExists`;
   `make check` passes
-- [ ] 1.2 Add `internal/authz/app/add_resource.go` with `AddResourceCommand`, `AddResource`,
+- [x] 1.2 Add `internal/authz/app/add_resource.go` with `AddResourceCommand`, `AddResource`,
   `NewAddResource` and `Execute` (design D2); verify with unit tests in `add_resource_test.go`
   using a fake `domain.ResourceRepository`, as listed in design D8: nil repository rejected;
   "Forbidden character in a created part is rejected", "Missing or null part is rejected" and
@@ -20,7 +20,7 @@ when `make check` passes.
   (`KindAlreadyExists`, `resource already exists`, message without the received value); another
   repository error is not an `*Error`, still `errors.Is` the cause and names the URN; success
   passes the URN to `Add` and returns a resource with it; `make check` passes
-- [ ] 1.3 Add `internal/authz/app/delete_resource.go` with `DeleteResourceCommand`,
+- [x] 1.3 Add `internal/authz/app/delete_resource.go` with `DeleteResourceCommand`,
   `DeleteResource`, `NewDeleteResource` and `Execute` (design D3); verify with unit tests in
   `delete_resource_test.go`: nil repository rejected; "Forbidden character in a deleted part is
   rejected" (`my_doc` and `my:doc`; `KindInvalidInput`, repository not called, message without the
