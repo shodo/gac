@@ -21,7 +21,7 @@ func (f pingerFunc) Ping(ctx context.Context) error { return f(ctx) }
 
 func newServer(t *testing.T, ping pingerFunc) *http.ServeMux {
 	t.Helper()
-	readiness, err := app.NewReadiness(ping, app.DefaultCheckTimeout)
+	readiness, err := app.NewCheckReadiness(ping, app.DefaultCheckTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}

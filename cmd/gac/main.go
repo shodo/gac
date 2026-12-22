@@ -68,7 +68,7 @@ func serve(ctx context.Context, lookupEnv func(string) (string, bool), logger *s
 	}
 	logger.Info("database schema up to date", "migrations_applied", applied)
 
-	readiness, err := app.NewReadiness(pool, app.DefaultCheckTimeout)
+	readiness, err := app.NewCheckReadiness(pool, app.DefaultCheckTimeout)
 	if err != nil {
 		return err
 	}
