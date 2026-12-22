@@ -12,6 +12,10 @@
 //
 // One new comment per run: GitHub notifies on new comments, not on edits.
 //
+// Then it moves the pull request's labels on (labelsFor): factory:ready always goes, so adding it
+// again starts a new run; factory:review comes after DONE, factory:needs-human after any outcome
+// a person must look at.
+//
 // The pure functions are exported for the tests in report-outcome.test.mjs (node --test).
 
 import { readFileSync, appendFileSync, existsSync } from 'node:fs';
@@ -78,19 +82,33 @@ export function decideOutcome({ implementResult, pushResult, failed, agentSteps,
   if (status === 'BLOCKED') {
     return {
       label: 'BLOCKED',
-      text: `The implementer needs an answer: read its question below, update the change (design, specs or tasks) on \`${branch}\`, then run the workflow again.`,
+      text: `The implementer needs an answer: read its question below, update the change (design, specs or tasks) on \`${branch}\`, then add the \`factory:ready\` label again.`,
     };
   }
   if (openTasks !== null && openTasks > 0) {
     return {
       label: 'INCOMPLETE',
-      text: `${openTasks} open tasks, and the implementer did not report itself blocked. Run the workflow again: it picks up from the first open task.`,
+      text: `${openTasks} open tasks, and the implementer did not report itself blocked. Add the \`factory:ready\` label again: the implementer picks up from the first open task.`,
     };
   }
   if (status !== 'DONE') {
     return { label: 'UNCLEAR', text: 'Every task is ticked, but the implementer did not report `STATUS: DONE`. Read its report below before going on.' };
   }
   return { label: 'DONE', text: 'Every task is ticked and every check passed.' };
+}
+
+// The factory's labels. factory:ready starts a run (the workflow's trigger); the others say who
+// acts next.
+export const LABEL_READY = 'factory:ready';
+export const LABEL_REVIEW = 'factory:review';
+export const LABEL_NEEDS_HUMAN = 'factory:needs-human';
+
+// The labels to take off and put on the pull request after a run with this outcome. A cancelled
+// run was stopped by a person, who decides what comes next: it only loses factory:ready.
+export function labelsFor(outcomeLabel) {
+  if (outcomeLabel === 'DONE') return { remove: [LABEL_READY], add: [LABEL_REVIEW] };
+  if (outcomeLabel === 'CANCELLED') return { remove: [LABEL_READY], add: [] };
+  return { remove: [LABEL_READY], add: [LABEL_NEEDS_HUMAN] };
 }
 
 // An inline code span for a value the workflow passes in (model id): no backticks inside.
@@ -231,6 +249,23 @@ async function main() {
     body: JSON.stringify({ body }),
   });
   console.log(`commented on pull request #${number}`);
+
+  const labels = labelsFor(outcome.label);
+  for (const name of labels.remove) {
+    try {
+      await github(`/repos/${repo}/issues/${number}/labels/${encodeURIComponent(name)}`, env.WRITE_TOKEN, { method: 'DELETE' });
+    } catch (err) {
+      // HTTP 404: the label was not on the pull request (a manual run, or a person removed it).
+      if (!err.message.endsWith('HTTP 404')) throw err;
+    }
+  }
+  if (labels.add.length > 0) {
+    await github(`/repos/${repo}/issues/${number}/labels`, env.WRITE_TOKEN, {
+      method: 'POST',
+      body: JSON.stringify({ labels: labels.add }),
+    });
+  }
+  console.log(`labels: removed ${labels.remove.join(', ')}; added ${labels.add.join(', ') || 'none'}`);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
