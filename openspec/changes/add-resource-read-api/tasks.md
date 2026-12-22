@@ -49,13 +49,12 @@ sections used by the existing adapter tests.
 
 - [ ] 4.1 Add `internal/authz/http/resource_handler.go` with `ResourceHandler`,
   `NewResourceHandler`, `Register`, the get route, the resource representation and `writeJSON`
-  (design D5, D6); verify with `httptest` unit tests, a fake `resourceGetter` and a fake `resourceLister`,
-  for "Resource
-  fields", "Stored resource is returned", "Unknown resource is not found", "Forbidden character in
-  a part is rejected", "Encoded separator in a part is rejected", "Part longer than 64 characters
-  is rejected" and "POST to a resource endpoint is rejected" (`DELETE` on the get route: `405`,
-  `Allow: GET, HEAD`, body `{"error":"method not allowed"}` through the fallback route of design
-  D5); `make check` passes
+  (design D5, D6); verify with `httptest` unit tests, a fake `resourceGetter` and a fake
+  `resourceLister`, for "Resource fields", "Stored resource is returned", "Unknown resource is not
+  found", "Forbidden character in a part is rejected", "Encoded separator in a part is rejected",
+  "Part longer than 64 characters is rejected" and "POST to a resource endpoint is rejected"
+  (`DELETE` on the get route: `405`, `Allow: GET, HEAD`, body `{"error":"method not allowed"}`
+  through the fallback route of design D5); `make check` passes
 - [ ] 4.2 Add the list route with `page`, `page_size` and the `page`, `page_size`, `total_count`
   response fields (design D5: defaults 1 and 100, page checked first); verify with unit tests for
   "Empty store lists no resources" (body exactly
