@@ -77,12 +77,13 @@ docker compose -f service-tests/compose.yaml down -v
 | `GET /api/v1/resources/{tenant}/{type}/{id}` | `200` with the resource representation, `404 {"error":"resource not found"}` when no resource has that URN, `400 {"error":"invalid resource URN"}` when a part is not a valid URN part |
 | `GET /api/v1/resources` | `200` with one page of resources in URN order |
 | `POST /api/v1/resources` | `201` with the resource representation and a `Location` header holding its get path, `409 {"error":"resource already exists"}` when the URN is stored, `400 {"error":"invalid resource URN"}` when a part is missing or not a valid URN part, `400 {"error":"invalid request body"}` when the body is malformed, `413 {"error":"request body too large"}` above 4096 bytes |
+| `DELETE /api/v1/resources/{tenant}/{type}/{id}` | `204` with no body, `404 {"error":"resource not found"}` when no resource has that URN, `400 {"error":"invalid resource URN"}` when a part is not a valid URN part |
 
 Each path accepts its own methods: `/api/v1/resources` accepts `GET`, `HEAD` and `POST`, and
-`/api/v1/resources/{tenant}/{type}/{id}` accepts `GET` and `HEAD`; any other method answers
-`405 {"error":"method not allowed"}` with an `Allow` header naming that path's methods
-(`GET, HEAD, POST` for the list path, `GET, HEAD` for a resource path). Unknown paths under
-`/api/v1/` answer `404 {"error":"not found"}`. Unexpected failures, such as an unreachable
+`/api/v1/resources/{tenant}/{type}/{id}` accepts `GET`, `HEAD` and `DELETE`. Any other method
+answers `405 {"error":"method not allowed"}` with an `Allow` header naming that path's methods:
+`GET, HEAD, POST` for the list path and `GET, HEAD, DELETE` for a resource path. Unknown paths
+under `/api/v1/` answer `404 {"error":"not found"}`. Unexpected failures, such as an unreachable
 database, answer `500 {"error":"internal error"}` without exposing the cause. The endpoints are
 open to every caller for now: no credentials are required and any sent are ignored.
 
@@ -105,6 +106,10 @@ answers `400 {"error":"invalid request body"}`. A missing, `null` or otherwise i
 answers `400 {"error":"invalid resource URN"}`, a stored URN answers
 `409 {"error":"resource already exists"}`, and a body larger than 4096 bytes answers
 `413 {"error":"request body too large"}`.
+
+Deleting a resource answers `204` with no body. A deleted resource can be created again, and
+deleting it a second time answers `404 {"error":"resource not found"}`. An invalid URN part
+answers `400 {"error":"invalid resource URN"}`.
 
 Listing answers one numbered page at a time, in URN order, with the number of resources stored:
 

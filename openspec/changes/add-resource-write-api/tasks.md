@@ -56,7 +56,7 @@ when `make check` passes.
 
 ## 3. Delete endpoint
 
-- [ ] 3.1 Add the `DELETE /api/v1/resources/{tenant}/{type}/{id}` route (design D5) and
+- [x] 3.1 Add the `DELETE /api/v1/resources/{tenant}/{type}/{id}` route (design D5) and
   `resourcePathMethods = "GET, HEAD, DELETE"` for the resource path's `405` fallback, removing
   `allowedMethods` (design D6); verify with `httptest` unit tests: "Resource is deleted"
   (translation: decoded path values reach the fake deleter; `204`, empty body), "Deleting an
@@ -66,12 +66,12 @@ when `make check` passes.
   DELETE`), `GET` and `HEAD` on the resource path still reach the getter, "Writes without
   credentials succeed" (`POST` then `DELETE` without `Authorization`) and "Database failure is
   reported as an internal error" for the deleter; `make check` passes
-- [ ] 3.2 Add service tests for "Resource is deleted", "Deleted resource can be created again" and
+- [x] 3.2 Add service tests for "Resource is deleted", "Deleted resource can be created again" and
   "Deleting twice is not found the second time"; replace `TestPostToAResourceEndpointIsRejected`
   with tests named "Other method on the list path is rejected" and "Other method on a resource
   path is rejected" (`PUT` on the resource path, `Allow: GET, HEAD, DELETE`); add `DELETE` to the
   paths of `TestDatabaseFailureIsReportedAsAnInternalError`; `make service-test` passes
-- [ ] 3.3 Document `DELETE /api/v1/resources/{tenant}/{type}/{id}` in `README.md` (`204`, `404`,
+- [x] 3.3 Document `DELETE /api/v1/resources/{tenant}/{type}/{id}` in `README.md` (`204`, `404`,
   `400`) and replace the sentence on accepted methods with each path's methods and `Allow` value;
   verify that the documented examples match the service tests' expectations
 

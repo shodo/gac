@@ -593,6 +593,143 @@ func TestListPathStillAcceptsGetAndHead(t *testing.T) {
 	}
 }
 
+// TestResourceIsDeleted verifies deleting a resource forwards decoded path values to the delete
+// use case and answers 204 with no body.
+func TestResourceIsDeleted(t *testing.T) {
+	// Setup
+	deleter := &fakeDeleter{}
+	mux := newTestMuxWithWrites(&fakeGetter{}, &fakeLister{}, &fakeAdder{}, deleter, nil)
+
+	// SUT
+	rec := serve(mux, http.MethodDelete, "/api/v1/resources/acme/my%3Adoc/42")
+
+	// Assert
+	if rec.Code != http.StatusNoContent {
+		t.Errorf("status = %d, want 204", rec.Code)
+	}
+	if rec.Body.Len() != 0 {
+		t.Errorf("body = %q, want empty", rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "" {
+		t.Errorf("Content-Type = %q, want empty", ct)
+	}
+	want := app.DeleteResourceCommand{Tenant: "acme", Type: "my:doc", ID: "42"}
+	if !deleter.called {
+		t.Fatal("deleter was not called")
+	}
+	if deleter.gotCommand != want {
+		t.Errorf("deleter got command %+v, want %+v", deleter.gotCommand, want)
+	}
+}
+
+// TestDeletingAnUnknownResourceIsNotFound verifies a not-found error from the delete use case
+// answers 404 with its public message.
+func TestDeletingAnUnknownResourceIsNotFound(t *testing.T) {
+	// Setup
+	deleter := &fakeDeleter{err: mustTestAppError(t, app.KindNotFound, "resource not found")}
+	mux := newTestMuxWithWrites(&fakeGetter{}, &fakeLister{}, &fakeAdder{}, deleter, nil)
+
+	// SUT
+	rec := serve(mux, http.MethodDelete, "/api/v1/resources/acme/document/404")
+
+	// Assert
+	assertJSON(t, rec, http.StatusNotFound, `{"error":"resource not found"}`)
+}
+
+// TestForbiddenCharacterInADeletedPartIsRejected verifies an invalid-input error from the delete
+// use case answers 400 with its public message.
+func TestForbiddenCharacterInADeletedPartIsRejected(t *testing.T) {
+	// Setup
+	deleter := &fakeDeleter{err: mustTestAppError(t, app.KindInvalidInput, "invalid resource URN")}
+	mux := newTestMuxWithWrites(&fakeGetter{}, &fakeLister{}, &fakeAdder{}, deleter, nil)
+
+	// SUT
+	rec := serve(mux, http.MethodDelete, "/api/v1/resources/acme/my_doc/42")
+
+	// Assert
+	assertJSON(t, rec, http.StatusBadRequest, `{"error":"invalid resource URN"}`)
+}
+
+// TestOtherMethodOnAResourcePathIsRejected verifies other methods on a resource path answer 405
+// with the resource path's Allow header and a JSON error body.
+func TestOtherMethodOnAResourcePathIsRejected(t *testing.T) {
+	cases := []struct {
+		name   string
+		method string
+	}{
+		{"put", http.MethodPut},
+		{"patch", http.MethodPatch},
+		{"post", http.MethodPost},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Setup
+			mux := newTestMux(&fakeGetter{}, &fakeLister{}, nil)
+
+			// SUT
+			rec := serve(mux, tc.method, "/api/v1/resources/acme/document/42")
+
+			// Assert
+			if allow := rec.Header().Get("Allow"); allow != "GET, HEAD, DELETE" {
+				t.Errorf("Allow = %q, want \"GET, HEAD, DELETE\"", allow)
+			}
+			assertJSON(t, rec, http.StatusMethodNotAllowed, `{"error":"method not allowed"}`)
+		})
+	}
+}
+
+// TestResourcePathStillAcceptsGetAndHead verifies GET and HEAD on a resource path still reach the
+// get use case after adding the delete route.
+func TestResourcePathStillAcceptsGetAndHead(t *testing.T) {
+	cases := []struct {
+		name   string
+		method string
+	}{
+		{"get", http.MethodGet},
+		{"head", http.MethodHead},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Setup
+			getter := &fakeGetter{resource: mustTestResource(t, "acme", "document", "42")}
+			mux := newTestMux(getter, &fakeLister{}, nil)
+
+			// SUT
+			rec := serve(mux, tc.method, "/api/v1/resources/acme/document/42")
+
+			// Assert
+			if rec.Code != http.StatusOK {
+				t.Errorf("status = %d, want 200", rec.Code)
+			}
+			if !getter.called {
+				t.Error("getter was not called")
+			}
+		})
+	}
+}
+
+// TestWritesWithoutCredentialsSucceed verifies creating and deleting a resource answer 201 and
+// 204 without an Authorization header.
+func TestWritesWithoutCredentialsSucceed(t *testing.T) {
+	// Setup
+	adder := &fakeAdder{resource: mustTestResource(t, "acme", "document", "42")}
+	deleter := &fakeDeleter{}
+	mux := newTestMuxWithWrites(&fakeGetter{}, &fakeLister{}, adder, deleter, nil)
+
+	// SUT
+	createRec := serveBody(mux, http.MethodPost, "/api/v1/resources",
+		`{"tenant":"acme","type":"document","id":"42"}`)
+	deleteRec := serve(mux, http.MethodDelete, "/api/v1/resources/acme/document/42")
+
+	// Assert
+	if createRec.Code != http.StatusCreated {
+		t.Errorf("create status = %d, want 201", createRec.Code)
+	}
+	if deleteRec.Code != http.StatusNoContent {
+		t.Errorf("delete status = %d, want 204", deleteRec.Code)
+	}
+}
+
 // TestDatabaseFailureIsReportedAsAnInternalError verifies unexpected failures on every route
 // answer a JSON 500 without the cause while logging the cause at error level.
 func TestDatabaseFailureIsReportedAsAnInternalError(t *testing.T) {
@@ -605,6 +742,7 @@ func TestDatabaseFailureIsReportedAsAnInternalError(t *testing.T) {
 		{"get", http.MethodGet, "/api/v1/resources/acme/document/42", ""},
 		{"list", http.MethodGet, "/api/v1/resources", ""},
 		{"create", http.MethodPost, "/api/v1/resources", `{"tenant":"acme","type":"document","id":"42"}`},
+		{"delete", http.MethodDelete, "/api/v1/resources/acme/document/42", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -272,6 +272,81 @@ func TestCreatedPartLongerThan64CharactersIsRejected(t *testing.T) {
 	}
 }
 
+// TestResourceIsDeleted verifies deleting a resource removes only that resource and answers 204
+// with an empty body.
+func TestResourceIsDeleted(t *testing.T) {
+	t.Parallel()
+	// Setup
+	gac := startReadyGac(t, newDatabase(t))
+	createResource(t, gac, "acme", "document", "1")
+	createResource(t, gac, "acme", "document", "2")
+
+	// SUT
+	status, _, body := gac.do(t, http.MethodDelete, "/api/v1/resources/acme/document/1")
+
+	// Assert
+	if status != http.StatusNoContent {
+		t.Errorf("status = %d, want 204", status)
+	}
+	if body != "" {
+		t.Errorf("body = %q, want empty", body)
+	}
+	if getStatus, getBody := gac.get(t, "/api/v1/resources/acme/document/1"); getStatus != http.StatusNotFound {
+		t.Errorf("GET deleted resource = %d %s, want 404", getStatus, getBody)
+	}
+	if getStatus, getBody := gac.get(t, "/api/v1/resources/acme/document/2"); getStatus != http.StatusOK {
+		t.Errorf("GET other resource = %d %s, want 200", getStatus, getBody)
+	}
+}
+
+// TestDeletedResourceCanBeCreatedAgain verifies creating a resource whose URN was just deleted
+// succeeds.
+func TestDeletedResourceCanBeCreatedAgain(t *testing.T) {
+	t.Parallel()
+	// Setup
+	gac := startReadyGac(t, newDatabase(t))
+	createResource(t, gac, "acme", "document", "42")
+	if status, _, body := gac.do(t, http.MethodDelete, "/api/v1/resources/acme/document/42"); status != http.StatusNoContent {
+		t.Fatalf("delete status = %d, want 204 (body %s)", status, body)
+	}
+
+	// SUT
+	status, _, body := gac.send(t, http.MethodPost, "/api/v1/resources",
+		`{"tenant":"acme","type":"document","id":"42"}`)
+
+	// Assert
+	if status != http.StatusCreated {
+		t.Errorf("status = %d, want 201 (body %s)", status, body)
+	}
+}
+
+// TestDeletingTwiceIsNotFoundTheSecondTime verifies deleting the same resource twice answers 204
+// then 404 with the not-found error.
+func TestDeletingTwiceIsNotFoundTheSecondTime(t *testing.T) {
+	t.Parallel()
+	// Setup
+	gac := startReadyGac(t, newDatabase(t))
+	createResource(t, gac, "acme", "document", "42")
+	firstStatus, _, firstBody := gac.do(t, http.MethodDelete, "/api/v1/resources/acme/document/42")
+	if firstStatus != http.StatusNoContent {
+		t.Fatalf("first delete status = %d, want 204 (body %s)", firstStatus, firstBody)
+	}
+
+	// SUT
+	status, header, body := gac.do(t, http.MethodDelete, "/api/v1/resources/acme/document/42")
+
+	// Assert
+	if status != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", status)
+	}
+	if ct := header.Get("Content-Type"); ct != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", ct)
+	}
+	if want := `{"error":"resource not found"}`; body != want {
+		t.Errorf("body = %s, want %s", body, want)
+	}
+}
+
 // TestOtherMethodOnTheListPathIsRejected verifies the deployed list route rejects other methods
 // with the JSON 405 body and the list path's Allow header.
 func TestOtherMethodOnTheListPathIsRejected(t *testing.T) {
@@ -288,6 +363,31 @@ func TestOtherMethodOnTheListPathIsRejected(t *testing.T) {
 	}
 	if allow := header.Get("Allow"); allow != "GET, HEAD, POST" {
 		t.Errorf("Allow = %q, want \"GET, HEAD, POST\"", allow)
+	}
+	if ct := header.Get("Content-Type"); ct != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", ct)
+	}
+	if want := `{"error":"method not allowed"}`; body != want {
+		t.Errorf("body = %s, want %s", body, want)
+	}
+}
+
+// TestOtherMethodOnAResourcePathIsRejected verifies the deployed resource route rejects other
+// methods with the JSON 405 body and the resource path's Allow header.
+func TestOtherMethodOnAResourcePathIsRejected(t *testing.T) {
+	t.Parallel()
+	// Setup
+	gac := startReadyGac(t, newDatabase(t))
+
+	// SUT
+	status, header, body := gac.do(t, http.MethodPut, "/api/v1/resources/acme/document/42")
+
+	// Assert
+	if status != http.StatusMethodNotAllowed {
+		t.Errorf("status = %d, want 405", status)
+	}
+	if allow := header.Get("Allow"); allow != "GET, HEAD, DELETE" {
+		t.Errorf("Allow = %q, want \"GET, HEAD, DELETE\"", allow)
 	}
 	if ct := header.Get("Content-Type"); ct != "application/json" {
 		t.Errorf("Content-Type = %q, want application/json", ct)
@@ -315,6 +415,7 @@ func TestDatabaseFailureIsReportedAsAnInternalError(t *testing.T) {
 		{"list", http.MethodGet, "/api/v1/resources", ""},
 		{"create", http.MethodPost, "/api/v1/resources",
 			`{"tenant":"acme","type":"document","id":"42"}`},
+		{"delete", http.MethodDelete, "/api/v1/resources/acme/document/42", ""},
 	}
 
 	for _, tc := range cases {

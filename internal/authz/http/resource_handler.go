@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	allowedMethods         = "GET, HEAD"
 	listPathMethods        = "GET, HEAD, POST"
+	resourcePathMethods    = "GET, HEAD, DELETE"
 	maxCreateBodyBytes     = 4096
 	pageQueryParam         = "page"
 	pageSizeQueryParam     = "page_size"
@@ -70,8 +70,9 @@ func (h *ResourceHandler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/resources", h.list)
 	mux.HandleFunc("POST /api/v1/resources", h.create)
 	mux.HandleFunc("GET /api/v1/resources/{tenant}/{type}/{id}", h.get)
+	mux.HandleFunc("DELETE /api/v1/resources/{tenant}/{type}/{id}", h.delete)
 	mux.HandleFunc("/api/v1/resources", h.methodNotAllowed(listPathMethods))
-	mux.HandleFunc("/api/v1/resources/{tenant}/{type}/{id}", h.methodNotAllowed(allowedMethods))
+	mux.HandleFunc("/api/v1/resources/{tenant}/{type}/{id}", h.methodNotAllowed(resourcePathMethods))
 	mux.HandleFunc("/api/v1/", h.notFound)
 }
 
@@ -166,6 +167,19 @@ func (h *ResourceHandler) create(w http.ResponseWriter, r *http.Request) {
 		url.PathEscape(body.Type) + "/" + url.PathEscape(body.ID)
 	w.Header().Set("Location", location)
 	h.writeJSON(w, http.StatusCreated, resourceBodyFrom(resource))
+}
+
+func (h *ResourceHandler) delete(w http.ResponseWriter, r *http.Request) {
+	err := h.deleter.Execute(r.Context(), app.DeleteResourceCommand{
+		Tenant: r.PathValue("tenant"),
+		Type:   r.PathValue("type"),
+		ID:     r.PathValue("id"),
+	})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *ResourceHandler) writeDecodeError(w http.ResponseWriter, err error) {
