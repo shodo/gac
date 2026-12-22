@@ -33,12 +33,12 @@ sections used by the existing adapter tests.
 
 ## 3. Use cases
 
-- [ ] 3.1 Add `internal/authz/app/get_resource.go` with `GetResource`, `NewGetResource` and
+- [x] 3.1 Add `internal/authz/app/get_resource.go` with `GetResource`, `NewGetResource` and
   `Execute` (design D4); verify with unit tests in `get_resource_test.go` using a fake
   `domain.ResourceRepository`: a nil repository is rejected, `Execute` passes the URN to the
   repository unchanged and returns its resource, and the fake's `ErrResourceNotFound` and other
   errors reach the caller (`errors.Is`); `make check` passes
-- [ ] 3.2 Add `internal/authz/app/list_resources.go` with `ListResources`, `NewListResources` and
+- [x] 3.2 Add `internal/authz/app/list_resources.go` with `ListResources`, `NewListResources` and
   `Execute` (design D4); verify with unit tests in `list_resources_test.go` using a fake
   `domain.ResourceRepository`: a nil repository is rejected, `Execute` passes the page request to
   the repository unchanged and returns its page, and the fake's errors reach the caller
