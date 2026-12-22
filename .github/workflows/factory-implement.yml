@@ -163,82 +163,17 @@ jobs:
             --title "implement $CHANGE" "$(cat "$RUNNER_TEMP/prompt.md")" \
             > "$RUNNER_TEMP/events.jsonl"
 
-      # Never the raw events: only a summary.
-      - name: Summary of the agent run
-        run: |
-          events="$RUNNER_TEMP/events.jsonl"
-          redact() { sed -E 's/[A-Za-z0-9_-]{20,}/[redacted]/g'; }
-          # Nothing printed below is read as a workflow command (::add-mask::, ::error::, ...):
-          # the agent's report could contain such lines.
-          stop="$(openssl rand -hex 16)"
-          echo "::stop-commands::$stop"
-          {
-            echo "## Implementer: $CHANGE"
-            echo
-            echo "Model: \`$MODEL\`"
-            echo
-            echo "### Tools used"
-            echo '```'
-            jq -r 'select(.type == "tool_use") | .part.tool' "$events" | sort | uniq -c || true
-            echo '```'
-            echo "### Errors"
-            echo '```'
-            jq -r 'select(.type == "error") | "\(.error.type // "unknown") (status \(.error.status // "-"))"' "$events" || true
-            # The messages only when the agent never ran: then they come from OpenCode or the
-            # provider alone, with no agent text in them. Redacted before cutting, so that a cut
-            # cannot leave a short, unredacted piece of a key.
-            if [ "$(jq -s '[.[] | select(.type == "step_finish")] | length' "$events" 2>/dev/null || echo 0)" = "0" ]; then
-              jq -r 'select(.type == "error") | (.error.data.message // .error.message // "" | tostring)' "$events" \
-                | redact | cut -c1-300 || true
-            fi
-            echo '```'
-            echo "### Tokens and cost"
-            echo '```'
-            jq -s '[.[] | select(.type == "step_finish") | .part] |
-              {steps: length,
-               input: (map(.tokens.input) | add // 0),
-               cache_read: (map(.tokens.cache.read) | add // 0),
-               output: (map(.tokens.output + (.tokens.reasoning // 0)) | add // 0),
-               cost_usd: (map(.cost // 0) | add // 0)}' "$events" || true
-            echo '```'
-            echo "### Final report (long tokens redacted)"
-            echo '```'
-            jq -r 'select(.type == "text") | .part.text' "$events" | tail -n 40 | redact || true
-            echo '```'
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "::$stop::"
-
-      # For the report job, which comments the outcome on the pull request. Saved now, before any
-      # agent-written test runs, and redacted: artifacts of a public repository can be downloaded
-      # by any signed-in user. Only the agent's last message, its step count and its cost.
-      - name: Save the agent report
+      # Never the raw events: only a summary, in the job summary, and the agent's last message, its
+      # step count and its cost for the report job, which comments the outcome on the pull request.
+      # Saved now, before any agent-written test runs. Agent text is redacted, and left out when it
+      # contains the key (see the script's header). The script comes from main, like the checks.
+      - name: Summarize the agent run
         env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          SECRET: ${{ secrets.OPENCODE_API_KEY }}
         run: |
-          events="$RUNNER_TEMP/events.jsonl"
-          redact() { sed -E 's/[A-Za-z0-9_-]{20,}/[redacted]/g'; }
-          mkdir -p "$RUNNER_TEMP/report"
-          report="$RUNNER_TEMP/report/final-report.txt"
-          jq -rs '[.[] | select(.type == "text") | .part.text] | last // ""' "$events" 2>/dev/null \
-            > "$report" || true
-          # The redaction only catches long runs of token characters: a key split by spaces or
-          # punctuation would pass it. So the report is also checked against the key itself, raw,
-          # base64 and with everything but letters and digits removed, and dropped if it matches.
-          if [ -n "$OPENCODE_API_KEY" ]; then
-            alnum() { tr -cd 'A-Za-z0-9'; }
-            key_b64="$(printf '%s' "$OPENCODE_API_KEY" | base64 -w0)"
-            key_alnum="$(printf '%s' "$OPENCODE_API_KEY" | alnum)"
-            if grep -aqF -e "$OPENCODE_API_KEY" -e "$key_b64" "$report" \
-                || alnum < "$report" | grep -aqF "$key_alnum"; then
-              echo "::warning::the implementer's final report contains the API key: it is left out of the PR comment; rotate the key"
-              echo "[report left out: it contained the API key]" > "$report"
-            fi
-          fi
-          redact < "$report" > "$report.tmp" && mv "$report.tmp" "$report"
-          jq -s '[.[] | select(.type == "step_finish") | .part] |
-            {steps: length, cost_usd: (map(.cost // 0) | add // 0)}' "$events" \
-            > "$RUNNER_TEMP/report/stats.json" 2>/dev/null \
-            || echo '{"steps": 0, "cost_usd": 0}' > "$RUNNER_TEMP/report/stats.json"
+          scripts="$(mktemp -d)"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$scripts"
+          node "$scripts/.factory/scripts/summarize-agent-run.mjs" "$RUNNER_TEMP/events.jsonl" "$RUNNER_TEMP/report"
 
       - name: Upload the agent report
         uses: actions/upload-artifact@v7
