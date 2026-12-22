@@ -10,14 +10,14 @@ import (
 	"testing"
 )
 
-// TestGetResourceByURN verifies a resource inserted into the database is returned by the get
-// endpoint, proving the repository, use case and handler are wired.
+// TestGetResourceByURN verifies a resource created over HTTP is returned by the get endpoint,
+// proving the repository, use case and handler are wired.
 func TestGetResourceByURN(t *testing.T) {
 	t.Parallel()
 	// Setup
 	db := newDatabase(t)
 	gac := startReadyGac(t, db)
-	insertResource(t, db, "acme", "document", "42")
+	createResource(t, gac, "acme", "document", "42")
 
 	// SUT
 	status, header, body := gac.do(t, http.MethodGet, "/api/v1/resources/acme/document/42")
@@ -42,9 +42,9 @@ func TestResourcesAreListedInURNOrder(t *testing.T) {
 	// Setup
 	db := newDatabase(t)
 	gac := startReadyGac(t, db)
-	insertResource(t, db, "beta", "document", "1")
-	insertResource(t, db, "acme", "document", "2")
-	insertResource(t, db, "acme", "Document", "3")
+	createResource(t, gac, "beta", "document", "1")
+	createResource(t, gac, "acme", "document", "2")
+	createResource(t, gac, "acme", "Document", "3")
 
 	// SUT
 	status, body := gac.get(t, "/api/v1/resources")
@@ -70,7 +70,7 @@ func TestPathPartsAreCaseSensitive(t *testing.T) {
 	// Setup
 	db := newDatabase(t)
 	gac := startReadyGac(t, db)
-	insertResource(t, db, "acme", "document", "42")
+	createResource(t, gac, "acme", "document", "42")
 
 	// SUT
 	status, body := gac.get(t, "/api/v1/resources/acme/Document/42")
@@ -92,7 +92,7 @@ func TestWalkingEveryPageListsEveryResourceOnce(t *testing.T) {
 	db := newDatabase(t)
 	gac := startReadyGac(t, db)
 	for i := 1; i <= 5; i++ {
-		insertResource(t, db, "acme", "document", strconv.Itoa(i))
+		createResource(t, gac, "acme", "document", strconv.Itoa(i))
 	}
 	pages := []struct {
 		page string

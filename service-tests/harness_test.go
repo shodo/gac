@@ -154,14 +154,6 @@ func execSQL(t *testing.T, db database, sql string, args ...any) {
 	}
 }
 
-// insertResource stores a resource directly in db, since no business endpoint creates resources.
-func insertResource(t *testing.T, db database, tenant, resourceType, id string) {
-	t.Helper()
-	execSQL(t, db,
-		"INSERT INTO resources (urn_tenant, urn_type, urn_id) VALUES ($1, $2, $3)",
-		tenant, resourceType, id)
-}
-
 // createResource creates a resource through the create endpoint and fails the test unless gac
 // answers 201.
 func createResource(t *testing.T, c *gacContainer, tenant, resourceType, id string) {

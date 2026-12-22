@@ -77,7 +77,7 @@ when `make check` passes.
 
 ## 4. Service-test setup through the API
 
-- [ ] 4.1 Change the resource service tests that store resources with `insertResource` to create
+- [x] 4.1 Change the resource service tests that store resources with `insertResource` to create
   them with `createResource` (design D8), then remove `insertResource`, and `execSQL` if nothing
   uses it any more; `make service-test` and `make check` pass
 
