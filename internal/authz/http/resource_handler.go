@@ -8,40 +8,29 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strconv"
 
+	"github.com/shodo/gac/internal/authz/app"
 	"github.com/shodo/gac/internal/authz/domain"
 )
 
 const (
 	allowedMethods      = "GET, HEAD"
-	defaultPageNumber   = 1
-	defaultPageSize     = 100
 	pageQueryParam      = "page"
 	pageSizeQueryParam  = "page_size"
 	errorLogAttr        = "error"
-	invalidURNMessage   = "invalid resource URN"
-	resourceNotFoundMsg = "resource not found"
 	internalErrorMsg    = "internal error"
-	invalidPageMsg      = "invalid page"
-	invalidPageSizeMsg  = "invalid page size"
 	methodNotAllowedMsg = "method not allowed"
 	notFoundMsg         = "not found"
 )
 
-var (
-	errInvalidPage     = errors.New(invalidPageMsg)
-	errInvalidPageSize = errors.New(invalidPageSizeMsg)
-)
-
 // resourceGetter is the get-resource use case the handler calls.
 type resourceGetter interface {
-	Execute(ctx context.Context, urn domain.ResourceURN) (*domain.Resource, error)
+	Execute(ctx context.Context, query app.GetResourceQuery) (*domain.Resource, error)
 }
 
 // resourceLister is the list-resources use case the handler calls.
 type resourceLister interface {
-	Execute(ctx context.Context, request domain.ResourcePageRequest) (domain.ResourcePage, error)
+	Execute(ctx context.Context, query app.ListResourcesQuery) (app.ListResourcesResult, error)
 }
 
 // ResourceHandler serves the resource endpoints.
@@ -85,44 +74,35 @@ type errorBody struct {
 }
 
 func (h *ResourceHandler) get(w http.ResponseWriter, r *http.Request) {
-	urn, err := domain.NewResourceURN(r.PathValue("tenant"), r.PathValue("type"), r.PathValue("id"))
+	resource, err := h.getter.Execute(r.Context(), app.GetResourceQuery{
+		Tenant: r.PathValue("tenant"),
+		Type:   r.PathValue("type"),
+		ID:     r.PathValue("id"),
+	})
 	if err != nil {
-		h.writeJSON(w, http.StatusBadRequest, errorBody{Error: invalidURNMessage})
-		return
-	}
-	resource, err := h.getter.Execute(r.Context(), urn)
-	if err != nil {
-		if errors.Is(err, domain.ErrResourceNotFound) {
-			h.writeJSON(w, http.StatusNotFound, errorBody{Error: resourceNotFoundMsg})
-			return
-		}
-		h.logger.ErrorContext(r.Context(), "getting resource failed", "urn", urn.String(), errorLogAttr, err)
-		h.writeJSON(w, http.StatusInternalServerError, errorBody{Error: internalErrorMsg})
+		h.writeError(w, r, err)
 		return
 	}
 	h.writeJSON(w, http.StatusOK, resourceBodyFrom(resource))
 }
 
 func (h *ResourceHandler) list(w http.ResponseWriter, r *http.Request) {
-	request, err := parsePageRequest(r.URL.Query())
+	query := r.URL.Query()
+	result, err := h.lister.Execute(r.Context(), app.ListResourcesQuery{
+		Page:     queryValue(query, pageQueryParam),
+		PageSize: queryValue(query, pageSizeQueryParam),
+	})
 	if err != nil {
-		h.writeJSON(w, http.StatusBadRequest, errorBody{Error: err.Error()})
+		h.writeError(w, r, err)
 		return
 	}
-	page, err := h.lister.Execute(r.Context(), request)
-	if err != nil {
-		h.logger.ErrorContext(r.Context(), "listing resources failed", errorLogAttr, err)
-		h.writeJSON(w, http.StatusInternalServerError, errorBody{Error: internalErrorMsg})
-		return
-	}
-	resources := page.Resources()
 	body := resourceListBody{
-		Resources:  make([]resourceBody, 0, len(resources)),
-		Page:       request.Number(),
-		PageSize:   request.Size(),
-		TotalCount: page.TotalCount(),
+		Resources:  make([]resourceBody, 0, len(result.Resources)),
+		Page:       result.Page,
+		PageSize:   result.PageSize,
+		TotalCount: result.TotalCount,
 	}
-	for _, resource := range resources {
+	for _, resource := range result.Resources {
 		body.Resources = append(body.Resources, resourceBodyFrom(resource))
 	}
 	h.writeJSON(w, http.StatusOK, body)
@@ -137,35 +117,28 @@ func (h *ResourceHandler) notFound(w http.ResponseWriter, _ *http.Request) {
 	h.writeJSON(w, http.StatusNotFound, errorBody{Error: notFoundMsg})
 }
 
-func parsePageRequest(query url.Values) (domain.ResourcePageRequest, error) {
-	page := defaultPageNumber
-	if values, present := query[pageQueryParam]; present {
-		parsed, err := strconv.Atoi(values[0])
-		if err != nil {
-			return domain.ResourcePageRequest{}, errInvalidPage
+func (h *ResourceHandler) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	var appErr *app.Error
+	if errors.As(err, &appErr) {
+		switch appErr.Kind() {
+		case app.KindInvalidInput:
+			h.writeJSON(w, http.StatusBadRequest, errorBody{Error: appErr.Message()})
+			return
+		case app.KindNotFound:
+			h.writeJSON(w, http.StatusNotFound, errorBody{Error: appErr.Message()})
+			return
 		}
-		page = parsed
 	}
-	if _, err := domain.NewResourcePageRequest(page, defaultPageSize); err != nil {
-		return domain.ResourcePageRequest{}, errInvalidPage
-	}
+	h.logger.ErrorContext(r.Context(), "resource request failed", errorLogAttr, err)
+	h.writeJSON(w, http.StatusInternalServerError, errorBody{Error: internalErrorMsg})
+}
 
-	size := defaultPageSize
-	if values, present := query[pageSizeQueryParam]; present {
-		parsed, err := strconv.Atoi(values[0])
-		if err != nil {
-			return domain.ResourcePageRequest{}, errInvalidPageSize
-		}
-		size = parsed
+func queryValue(query url.Values, name string) *string {
+	values, present := query[name]
+	if !present || len(values) == 0 {
+		return nil
 	}
-	request, err := domain.NewResourcePageRequest(page, size)
-	if err != nil {
-		if errors.Is(err, domain.ErrInvalidPageNumber) {
-			return domain.ResourcePageRequest{}, errInvalidPage
-		}
-		return domain.ResourcePageRequest{}, errInvalidPageSize
-	}
-	return request, nil
+	return &values[0]
 }
 
 func resourceBodyFrom(resource *domain.Resource) resourceBody {

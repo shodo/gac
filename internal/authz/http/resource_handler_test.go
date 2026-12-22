@@ -3,65 +3,45 @@ package http_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
-	"strings"
 	"testing"
 
+	"github.com/shodo/gac/internal/authz/app"
 	"github.com/shodo/gac/internal/authz/domain"
 	authzhttp "github.com/shodo/gac/internal/authz/http"
 )
 
 type fakeGetter struct {
-	resources map[domain.ResourceURN]*domain.Resource
-	err       error
-	gotURN    domain.ResourceURN
-	called    bool
+	resource *domain.Resource
+	err      error
+	gotQuery app.GetResourceQuery
+	called   bool
 }
 
-func (f *fakeGetter) Execute(_ context.Context, urn domain.ResourceURN) (*domain.Resource, error) {
+func (f *fakeGetter) Execute(_ context.Context, query app.GetResourceQuery) (*domain.Resource, error) {
 	f.called = true
-	f.gotURN = urn
+	f.gotQuery = query
 	if f.err != nil {
 		return nil, f.err
 	}
-	resource, ok := f.resources[urn]
-	if !ok {
-		return nil, domain.ErrResourceNotFound
-	}
-	return resource, nil
+	return f.resource, nil
 }
 
 type fakeLister struct {
-	page       domain.ResourcePage
-	err        error
-	gotRequest domain.ResourcePageRequest
-	called     bool
+	result   app.ListResourcesResult
+	err      error
+	gotQuery app.ListResourcesQuery
+	called   bool
 }
 
-func (f *fakeLister) Execute(_ context.Context, request domain.ResourcePageRequest) (domain.ResourcePage, error) {
+func (f *fakeLister) Execute(_ context.Context, query app.ListResourcesQuery) (app.ListResourcesResult, error) {
 	f.called = true
-	f.gotRequest = request
-	return f.page, f.err
-}
-
-type resourceJSON struct {
-	URN    string `json:"urn"`
-	Tenant string `json:"tenant"`
-	Type   string `json:"type"`
-	ID     string `json:"id"`
-}
-
-type listJSON struct {
-	Resources  []resourceJSON `json:"resources"`
-	Page       int            `json:"page"`
-	PageSize   int            `json:"page_size"`
-	TotalCount int64          `json:"total_count"`
+	f.gotQuery = query
+	return f.result, f.err
 }
 
 func mustTestURN(t *testing.T, tenant, resourceType, id string) domain.ResourceURN {
@@ -82,13 +62,27 @@ func mustTestResource(t *testing.T, tenant, resourceType, id string) *domain.Res
 	return resource
 }
 
-func mustTestPage(t *testing.T, resources []*domain.Resource, totalCount int64) domain.ResourcePage {
+func mustTestAppError(t *testing.T, kind app.ErrorKind, message string) *app.Error {
 	t.Helper()
-	page, err := domain.NewResourcePage(resources, totalCount)
+	appErr, err := app.NewError(kind, message, nil)
+	if err != nil {
+		t.Fatalf("NewError: %v", err)
+	}
+	return appErr
+}
+
+func testListResult(t *testing.T, resources []*domain.Resource, page, pageSize int, totalCount int64) app.ListResourcesResult {
+	t.Helper()
+	result, err := domain.NewResourcePage(resources, totalCount)
 	if err != nil {
 		t.Fatalf("NewResourcePage: %v", err)
 	}
-	return page
+	return app.ListResourcesResult{
+		Resources:  result.Resources(),
+		Page:       page,
+		PageSize:   pageSize,
+		TotalCount: result.TotalCount(),
+	}
 }
 
 func newTestMux(getter *fakeGetter, lister *fakeLister, logger *slog.Logger) *http.ServeMux {
@@ -119,12 +113,22 @@ func assertJSON(t *testing.T, rec *httptest.ResponseRecorder, status int, body s
 	}
 }
 
+func assertStringPointer(t *testing.T, name string, got, want *string) {
+	t.Helper()
+	if (got == nil) != (want == nil) {
+		t.Fatalf("%s = %v, want %v", name, got, want)
+	}
+	if got != nil && *got != *want {
+		t.Errorf("%s = %q, want %q", name, *got, *want)
+	}
+}
+
 // TestResourceFields verifies a resource is represented with its canonical URN and its three
 // parts.
 func TestResourceFields(t *testing.T) {
 	// Setup
 	resource := mustTestResource(t, "acme", "document", "Q3-report")
-	getter := &fakeGetter{resources: map[domain.ResourceURN]*domain.Resource{resource.URN(): resource}}
+	getter := &fakeGetter{resource: resource}
 	mux := newTestMux(getter, &fakeLister{}, nil)
 
 	// SUT
@@ -132,17 +136,16 @@ func TestResourceFields(t *testing.T) {
 
 	// Assert
 	assertJSON(t, rec, http.StatusOK, `{"urn":"urn:gac:acme:document:Q3-report","tenant":"acme","type":"document","id":"Q3-report"}`)
+	if got := getter.gotQuery; got != (app.GetResourceQuery{Tenant: "acme", Type: "document", ID: "Q3-report"}) {
+		t.Errorf("getter got query %+v, want acme/document/Q3-report", got)
+	}
 }
 
 // TestStoredResourceIsReturned verifies getting a stored resource returns that resource.
 func TestStoredResourceIsReturned(t *testing.T) {
 	// Setup
-	first := mustTestResource(t, "acme", "document", "1")
 	second := mustTestResource(t, "acme", "document", "2")
-	getter := &fakeGetter{resources: map[domain.ResourceURN]*domain.Resource{
-		first.URN():  first,
-		second.URN(): second,
-	}}
+	getter := &fakeGetter{resource: second}
 	mux := newTestMux(getter, &fakeLister{}, nil)
 
 	// SUT
@@ -150,16 +153,34 @@ func TestStoredResourceIsReturned(t *testing.T) {
 
 	// Assert
 	assertJSON(t, rec, http.StatusOK, `{"urn":"urn:gac:acme:document:2","tenant":"acme","type":"document","id":"2"}`)
-	if getter.gotURN != second.URN() {
-		t.Errorf("getter got URN %v, want %v", getter.gotURN, second.URN())
+	if got := getter.gotQuery; got != (app.GetResourceQuery{Tenant: "acme", Type: "document", ID: "2"}) {
+		t.Errorf("getter got query %+v, want acme/document/2", got)
 	}
 }
 
-// TestUnknownResourceIsNotFound verifies a valid URN with no stored resource answers 404 with the
-// resource-not-found body.
+// TestPathValuesReachTheGetterDecoded verifies percent-encoded path segments reach the getter
+// percent-decoded.
+func TestPathValuesReachTheGetterDecoded(t *testing.T) {
+	// Setup
+	getter := &fakeGetter{resource: mustTestResource(t, "acme", "document", "42")}
+	mux := newTestMux(getter, &fakeLister{}, nil)
+
+	// SUT
+	serve(mux, http.MethodGet, "/api/v1/resources/acme/my%3Adoc/42")
+
+	// Assert
+	want := app.GetResourceQuery{Tenant: "acme", Type: "my:doc", ID: "42"}
+	if getter.gotQuery != want {
+		t.Errorf("getter got query %+v, want %+v", getter.gotQuery, want)
+	}
+}
+
+// TestUnknownResourceIsNotFound verifies a missing resource is answered 404 with the error's
+// public message.
 func TestUnknownResourceIsNotFound(t *testing.T) {
 	// Setup
-	mux := newTestMux(&fakeGetter{}, &fakeLister{}, nil)
+	getter := &fakeGetter{err: mustTestAppError(t, app.KindNotFound, "resource not found")}
+	mux := newTestMux(getter, &fakeLister{}, nil)
 
 	// SUT
 	rec := serve(mux, http.MethodGet, "/api/v1/resources/acme/document/404")
@@ -168,59 +189,113 @@ func TestUnknownResourceIsNotFound(t *testing.T) {
 	assertJSON(t, rec, http.StatusNotFound, `{"error":"resource not found"}`)
 }
 
-// TestForbiddenCharacterInAPartIsRejected verifies a part with a forbidden character is rejected
-// with 400 and a fixed body that does not echo the value.
-func TestForbiddenCharacterInAPartIsRejected(t *testing.T) {
-	// Setup
-	getter := &fakeGetter{}
-	mux := newTestMux(getter, &fakeLister{}, nil)
+// TestPageAndPageSizeReachTheLister verifies page and page_size arrive at the lister as nil when
+// absent and as a pointer to the first value when present, empty values included.
+func TestPageAndPageSizeReachTheLister(t *testing.T) {
+	three := "3"
+	twentyFive := "25"
+	two := "2"
+	fifty := "50"
+	empty := ""
+	cases := []struct {
+		name     string
+		path     string
+		wantPage *string
+		wantSize *string
+	}{
+		{"absent", "/api/v1/resources", nil, nil},
+		{"both present", "/api/v1/resources?page=3&page_size=25", &three, &twentyFive},
+		{"only page", "/api/v1/resources?page=2", &two, nil},
+		{"only page size", "/api/v1/resources?page_size=50", nil, &fifty},
+		{"empty values", "/api/v1/resources?page=&page_size=", &empty, &empty},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Setup
+			lister := &fakeLister{result: testListResult(t, nil, 1, 100, 0)}
+			mux := newTestMux(&fakeGetter{}, lister, nil)
 
-	// SUT
-	rec := serve(mux, http.MethodGet, "/api/v1/resources/acme/my_doc/42")
+			// SUT
+			rec := serve(mux, http.MethodGet, tc.path)
 
-	// Assert
-	assertJSON(t, rec, http.StatusBadRequest, `{"error":"invalid resource URN"}`)
-	if getter.called {
-		t.Error("getter was called for an invalid URN")
+			// Assert
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			assertStringPointer(t, "page", lister.gotQuery.Page, tc.wantPage)
+			assertStringPointer(t, "page_size", lister.gotQuery.PageSize, tc.wantSize)
+		})
 	}
 }
 
-// TestEncodedSeparatorInAPartIsRejected verifies a percent-decoded separator in a part is rejected
-// as an invalid resource URN.
-func TestEncodedSeparatorInAPartIsRejected(t *testing.T) {
-	// Setup
-	getter := &fakeGetter{}
-	mux := newTestMux(getter, &fakeLister{}, nil)
+// TestInvalidInputErrorIsMappedToBadRequest verifies an invalid-input error from either use case
+// answers 400 with the public message and is not logged.
+func TestInvalidInputErrorIsMappedToBadRequest(t *testing.T) {
+	cases := []struct {
+		name    string
+		path    string
+		message string
+	}{
+		{"get", "/api/v1/resources/acme/document/42", "invalid resource URN"},
+		{"list", "/api/v1/resources", "invalid page"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Setup
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+			getter := &fakeGetter{err: mustTestAppError(t, app.KindInvalidInput, tc.message)}
+			lister := &fakeLister{err: mustTestAppError(t, app.KindInvalidInput, tc.message)}
+			mux := newTestMux(getter, lister, logger)
 
-	// SUT
-	rec := serve(mux, http.MethodGet, "/api/v1/resources/acme/my%3Adoc/42")
+			// SUT
+			rec := serve(mux, http.MethodGet, tc.path)
 
-	// Assert
-	assertJSON(t, rec, http.StatusBadRequest, `{"error":"invalid resource URN"}`)
-	if getter.called {
-		t.Error("getter was called for an invalid URN")
+			// Assert
+			assertJSON(t, rec, http.StatusBadRequest, `{"error":"`+tc.message+`"}`)
+			if logs.Len() != 0 {
+				t.Errorf("client error was logged: %s", logs.String())
+			}
+		})
 	}
 }
 
-// TestPartLongerThan64CharactersIsRejected verifies a part above the URN part length limit is
-// rejected with 400.
-func TestPartLongerThan64CharactersIsRejected(t *testing.T) {
-	// Setup
-	long := strings.Repeat("a", 65)
-	mux := newTestMux(&fakeGetter{}, &fakeLister{}, nil)
+// TestNotFoundErrorIsMappedToNotFound verifies a not-found error from either use case answers 404
+// with the public message and is not logged.
+func TestNotFoundErrorIsMappedToNotFound(t *testing.T) {
+	cases := []struct {
+		name string
+		path string
+	}{
+		{"get", "/api/v1/resources/acme/document/42"},
+		{"list", "/api/v1/resources"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Setup
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+			getter := &fakeGetter{err: mustTestAppError(t, app.KindNotFound, "resource not found")}
+			lister := &fakeLister{err: mustTestAppError(t, app.KindNotFound, "resource not found")}
+			mux := newTestMux(getter, lister, logger)
 
-	// SUT
-	rec := serve(mux, http.MethodGet, "/api/v1/resources/"+long+"/document/42")
+			// SUT
+			rec := serve(mux, http.MethodGet, tc.path)
 
-	// Assert
-	assertJSON(t, rec, http.StatusBadRequest, `{"error":"invalid resource URN"}`)
+			// Assert
+			assertJSON(t, rec, http.StatusNotFound, `{"error":"resource not found"}`)
+			if logs.Len() != 0 {
+				t.Errorf("client error was logged: %s", logs.String())
+			}
+		})
+	}
 }
 
 // TestEmptyStoreListsNoResources verifies listing an empty store returns an empty JSON array and
-// the default page values.
+// the page values the use case reported.
 func TestEmptyStoreListsNoResources(t *testing.T) {
 	// Setup
-	lister := &fakeLister{page: mustTestPage(t, nil, 0)}
+	lister := &fakeLister{result: testListResult(t, nil, 1, 100, 0)}
 	mux := newTestMux(&fakeGetter{}, lister, nil)
 
 	// SUT
@@ -236,7 +311,7 @@ func TestUnknownQueryParametersAreIgnored(t *testing.T) {
 	// Setup
 	first := mustTestResource(t, "acme", "document", "1")
 	second := mustTestResource(t, "beta", "document", "1")
-	lister := &fakeLister{page: mustTestPage(t, []*domain.Resource{first, second}, 2)}
+	lister := &fakeLister{result: testListResult(t, []*domain.Resource{first, second}, 1, 100, 2)}
 	mux := newTestMux(&fakeGetter{}, lister, nil)
 
 	// SUT
@@ -247,55 +322,15 @@ func TestUnknownQueryParametersAreIgnored(t *testing.T) {
 		`{"resources":[{"urn":"urn:gac:acme:document:1","tenant":"acme","type":"document","id":"1"},`+
 			`{"urn":"urn:gac:beta:document:1","tenant":"beta","type":"document","id":"1"}],`+
 			`"page":1,"page_size":100,"total_count":2}`)
-}
-
-// TestDefaultPageAndPageSize verifies the listing defaults to page 1 of size 100 and echoes them.
-func TestDefaultPageAndPageSize(t *testing.T) {
-	// Setup
-	resources := make([]*domain.Resource, 0, 100)
-	for i := range 100 {
-		resources = append(resources, mustTestResource(t, "acme", "document", strconv.Itoa(i+1)))
-	}
-	lister := &fakeLister{page: mustTestPage(t, resources, 101)}
-	mux := newTestMux(&fakeGetter{}, lister, nil)
-
-	// SUT
-	rec := serve(mux, http.MethodGet, "/api/v1/resources")
-
-	// Assert
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
-		t.Errorf("Content-Type = %q, want application/json", ct)
-	}
-	if lister.gotRequest.Number() != 1 || lister.gotRequest.Size() != 100 {
-		t.Errorf("lister got page %d of size %d, want page 1 of size 100",
-			lister.gotRequest.Number(), lister.gotRequest.Size())
-	}
-	var body listJSON
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decoding body: %v", err)
-	}
-	if body.Page != 1 || body.PageSize != 100 || body.TotalCount != 101 {
-		t.Errorf("page/page_size/total_count = %d/%d/%d, want 1/100/101", body.Page, body.PageSize, body.TotalCount)
-	}
-	if len(body.Resources) != 100 {
-		t.Fatalf("resources length = %d, want 100", len(body.Resources))
-	}
-	if body.Resources[0].URN != "urn:gac:acme:document:1" {
-		t.Errorf("first resource = %q, want urn:gac:acme:document:1", body.Resources[0].URN)
-	}
-	if body.Resources[99].URN != "urn:gac:acme:document:100" {
-		t.Errorf("last resource = %q, want urn:gac:acme:document:100", body.Resources[99].URN)
-	}
+	assertStringPointer(t, "page", lister.gotQuery.Page, nil)
+	assertStringPointer(t, "page_size", lister.gotQuery.PageSize, nil)
 }
 
 // TestPageAfterTheLastOneIsEmpty verifies a page past the end is a 200 with no resources and the
 // real total count.
 func TestPageAfterTheLastOneIsEmpty(t *testing.T) {
 	// Setup
-	lister := &fakeLister{page: mustTestPage(t, nil, 3)}
+	lister := &fakeLister{result: testListResult(t, nil, 3, 2, 3)}
 	mux := newTestMux(&fakeGetter{}, lister, nil)
 
 	// SUT
@@ -303,134 +338,6 @@ func TestPageAfterTheLastOneIsEmpty(t *testing.T) {
 
 	// Assert
 	assertJSON(t, rec, http.StatusOK, `{"resources":[],"page":3,"page_size":2,"total_count":3}`)
-}
-
-// TestLimitsAreAccepted verifies the maximum page size and maximum page number are accepted.
-func TestLimitsAreAccepted(t *testing.T) {
-	cases := []struct {
-		name       string
-		path       string
-		wantNumber int
-		wantSize   int
-	}{
-		{"maximum page size", "/api/v1/resources?page_size=1000", 1, 1000},
-		{"maximum page number", "/api/v1/resources?page=1000000", 1000000, 100},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			// Setup
-			lister := &fakeLister{page: mustTestPage(t, nil, 0)}
-			mux := newTestMux(&fakeGetter{}, lister, nil)
-
-			// SUT
-			rec := serve(mux, http.MethodGet, tc.path)
-
-			// Assert
-			if rec.Code != http.StatusOK {
-				t.Errorf("status = %d, want 200", rec.Code)
-			}
-			if lister.gotRequest.Number() != tc.wantNumber || lister.gotRequest.Size() != tc.wantSize {
-				t.Errorf("lister got page %d of size %d, want page %d of size %d",
-					lister.gotRequest.Number(), lister.gotRequest.Size(), tc.wantNumber, tc.wantSize)
-			}
-		})
-	}
-}
-
-// TestOutOfRangeOrMalformedPageSizeIsRejected verifies invalid page_size values are rejected with
-// the page size error and never reach the lister.
-func TestOutOfRangeOrMalformedPageSizeIsRejected(t *testing.T) {
-	cases := []struct {
-		name string
-		path string
-	}{
-		{"zero", "/api/v1/resources?page_size=0"},
-		{"above maximum", "/api/v1/resources?page_size=1001"},
-		{"negative", "/api/v1/resources?page_size=-1"},
-		{"not a number", "/api/v1/resources?page_size=abc"},
-		{"decimal", "/api/v1/resources?page_size=1.5"},
-		{"empty", "/api/v1/resources?page_size="},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			// Setup
-			lister := &fakeLister{}
-			mux := newTestMux(&fakeGetter{}, lister, nil)
-
-			// SUT
-			rec := serve(mux, http.MethodGet, tc.path)
-
-			// Assert
-			assertJSON(t, rec, http.StatusBadRequest, `{"error":"invalid page size"}`)
-			if lister.called {
-				t.Error("lister was called for an invalid page size")
-			}
-		})
-	}
-}
-
-// TestOutOfRangeOrMalformedPageIsRejected verifies invalid page values are rejected with the page
-// error and never reach the lister.
-func TestOutOfRangeOrMalformedPageIsRejected(t *testing.T) {
-	cases := []struct {
-		name string
-		path string
-	}{
-		{"zero", "/api/v1/resources?page=0"},
-		{"above maximum", "/api/v1/resources?page=1000001"},
-		{"negative", "/api/v1/resources?page=-1"},
-		{"not a number", "/api/v1/resources?page=abc"},
-		{"decimal", "/api/v1/resources?page=1.5"},
-		{"empty", "/api/v1/resources?page="},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			// Setup
-			lister := &fakeLister{}
-			mux := newTestMux(&fakeGetter{}, lister, nil)
-
-			// SUT
-			rec := serve(mux, http.MethodGet, tc.path)
-
-			// Assert
-			assertJSON(t, rec, http.StatusBadRequest, `{"error":"invalid page"}`)
-			if lister.called {
-				t.Error("lister was called for an invalid page")
-			}
-		})
-	}
-}
-
-// TestInvalidPageIsReportedFirst verifies that when both page and page_size are invalid, the page
-// error is reported.
-func TestInvalidPageIsReportedFirst(t *testing.T) {
-	// Setup
-	mux := newTestMux(&fakeGetter{}, &fakeLister{}, nil)
-
-	// SUT
-	rec := serve(mux, http.MethodGet, "/api/v1/resources?page=0&page_size=0")
-
-	// Assert
-	assertJSON(t, rec, http.StatusBadRequest, `{"error":"invalid page"}`)
-}
-
-// TestPageAndPageSizeReachTheLister verifies valid query parameters reach the lister unchanged.
-func TestPageAndPageSizeReachTheLister(t *testing.T) {
-	// Setup
-	lister := &fakeLister{page: mustTestPage(t, nil, 0)}
-	mux := newTestMux(&fakeGetter{}, lister, nil)
-
-	// SUT
-	rec := serve(mux, http.MethodGet, "/api/v1/resources?page=3&page_size=25")
-
-	// Assert
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-	if lister.gotRequest.Number() != 3 || lister.gotRequest.Size() != 25 {
-		t.Errorf("lister got page %d of size %d, want page 3 of size 25",
-			lister.gotRequest.Number(), lister.gotRequest.Size())
-	}
 }
 
 // TestPostToAResourceEndpointIsRejected verifies methods other than GET and HEAD are answered
@@ -484,13 +391,13 @@ func TestDatabaseFailureIsReportedAsAnInternalError(t *testing.T) {
 
 			// Assert
 			assertJSON(t, rec, http.StatusInternalServerError, `{"error":"internal error"}`)
-			if strings.Contains(rec.Body.String(), cause.Error()) {
+			if bytes.Contains(rec.Body.Bytes(), []byte(cause.Error())) {
 				t.Error("response exposes the failure cause")
 			}
-			if !strings.Contains(logs.String(), "level=ERROR") {
+			if !bytes.Contains(logs.Bytes(), []byte("level=ERROR")) {
 				t.Errorf("log has no error entry: %s", logs.String())
 			}
-			if !strings.Contains(logs.String(), cause.Error()) {
+			if !bytes.Contains(logs.Bytes(), []byte(cause.Error())) {
 				t.Errorf("log does not record the cause: %s", logs.String())
 			}
 		})
@@ -502,8 +409,8 @@ func TestDatabaseFailureIsReportedAsAnInternalError(t *testing.T) {
 func TestRequestWithoutCredentialsSucceeds(t *testing.T) {
 	// Setup
 	resource := mustTestResource(t, "acme", "document", "42")
-	getter := &fakeGetter{resources: map[domain.ResourceURN]*domain.Resource{resource.URN(): resource}}
-	lister := &fakeLister{page: mustTestPage(t, []*domain.Resource{resource}, 1)}
+	getter := &fakeGetter{resource: resource}
+	lister := &fakeLister{result: testListResult(t, []*domain.Resource{resource}, 1, 100, 1)}
 	mux := newTestMux(getter, lister, nil)
 
 	// SUT
@@ -587,7 +494,7 @@ func TestUnknownAPIPathIsNotFound(t *testing.T) {
 func TestKnownResourcePathStillReachesTheGetHandler(t *testing.T) {
 	// Setup
 	resource := mustTestResource(t, "acme", "document", "42")
-	getter := &fakeGetter{resources: map[domain.ResourceURN]*domain.Resource{resource.URN(): resource}}
+	getter := &fakeGetter{resource: resource}
 	mux := newTestMux(getter, &fakeLister{}, nil)
 
 	// SUT

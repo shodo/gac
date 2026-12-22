@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/shodo/gac/internal/authz/app"
@@ -11,6 +12,7 @@ import (
 
 type fakeGetRepository struct {
 	gotURN   domain.ResourceURN
+	called   bool
 	resource *domain.Resource
 	err      error
 }
@@ -18,6 +20,7 @@ type fakeGetRepository struct {
 func (f *fakeGetRepository) Add(context.Context, *domain.Resource) error { return nil }
 
 func (f *fakeGetRepository) Get(_ context.Context, urn domain.ResourceURN) (*domain.Resource, error) {
+	f.called = true
 	f.gotURN = urn
 	return f.resource, f.err
 }
@@ -37,6 +40,20 @@ func mustGetURN(t *testing.T, tenant, resourceType, id string) domain.ResourceUR
 	return urn
 }
 
+func assertAppError(t *testing.T, err error, kind app.ErrorKind, message string) {
+	t.Helper()
+	var appErr *app.Error
+	if !errors.As(err, &appErr) {
+		t.Fatalf("error = %v, want *app.Error", err)
+	}
+	if appErr.Kind() != kind {
+		t.Errorf("Kind() = %v, want %v", appErr.Kind(), kind)
+	}
+	if appErr.Message() != message {
+		t.Errorf("Message() = %q, want %q", appErr.Message(), message)
+	}
+}
+
 // TestNewGetResourceRejectsNilRepository verifies the constructor rejects a nil repository, so
 // the use case always has a repository to call.
 func TestNewGetResourceRejectsNilRepository(t *testing.T) {
@@ -52,8 +69,8 @@ func TestNewGetResourceRejectsNilRepository(t *testing.T) {
 	}
 }
 
-// TestGetResourceReturnsTheStoredResource verifies Execute passes the URN to the repository
-// unchanged and returns the resource the repository returned.
+// TestGetResourceReturnsTheStoredResource verifies Execute builds the URN from the query, passes
+// it to the repository unchanged and returns the resource the repository returned.
 func TestGetResourceReturnsTheStoredResource(t *testing.T) {
 	// Setup
 	urn := mustGetURN(t, "acme", "document", "42")
@@ -68,7 +85,11 @@ func TestGetResourceReturnsTheStoredResource(t *testing.T) {
 	}
 
 	// SUT
-	got, err := useCase.Execute(context.Background(), urn)
+	got, err := useCase.Execute(context.Background(), app.GetResourceQuery{
+		Tenant: "acme",
+		Type:   "document",
+		ID:     "42",
+	})
 
 	// Assert
 	if err != nil {
@@ -82,35 +103,147 @@ func TestGetResourceReturnsTheStoredResource(t *testing.T) {
 	}
 }
 
-// TestGetResourcePassesErrorsThrough verifies the repository's errors reach the caller unchanged
-// so callers can tell "resource not found" from other failures.
-func TestGetResourcePassesErrorsThrough(t *testing.T) {
-	cases := []struct {
-		name string
-		err  error
-	}{
-		{"not found", domain.ErrResourceNotFound},
-		{"other failure", errors.New("database down")},
+// TestForbiddenCharacterInAPartIsRejected verifies a part with a forbidden character is rejected
+// as invalid input without calling the repository.
+func TestForbiddenCharacterInAPartIsRejected(t *testing.T) {
+	// Setup
+	repo := &fakeGetRepository{}
+	useCase, err := app.NewGetResource(repo)
+	if err != nil {
+		t.Fatalf("NewGetResource: %v", err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			// Setup
-			repo := &fakeGetRepository{err: tc.err}
-			useCase, err := app.NewGetResource(repo)
-			if err != nil {
-				t.Fatalf("NewGetResource: %v", err)
-			}
 
-			// SUT
-			got, err := useCase.Execute(context.Background(), mustGetURN(t, "acme", "document", "404"))
+	// SUT
+	got, err := useCase.Execute(context.Background(), app.GetResourceQuery{
+		Tenant: "acme",
+		Type:   "my_doc",
+		ID:     "42",
+	})
 
-			// Assert
-			if !errors.Is(err, tc.err) {
-				t.Fatalf("error = %v, want %v", err, tc.err)
-			}
-			if got != nil {
-				t.Errorf("Execute returned a resource alongside the error: %v", got)
-			}
-		})
+	// Assert
+	assertAppError(t, err, app.KindInvalidInput, "invalid resource URN")
+	if !errors.Is(err, domain.ErrInvalidResourceURN) {
+		t.Errorf("error %v does not wrap ErrInvalidResourceURN", err)
+	}
+	if repo.called {
+		t.Error("repository was called for an invalid URN")
+	}
+	if got != nil {
+		t.Errorf("Execute returned a resource alongside the error: %v", got)
+	}
+}
+
+// TestEncodedSeparatorInAPartIsRejected verifies a decoded separator in a part is rejected as
+// invalid input without calling the repository.
+func TestEncodedSeparatorInAPartIsRejected(t *testing.T) {
+	// Setup
+	repo := &fakeGetRepository{}
+	useCase, err := app.NewGetResource(repo)
+	if err != nil {
+		t.Fatalf("NewGetResource: %v", err)
+	}
+
+	// SUT
+	got, err := useCase.Execute(context.Background(), app.GetResourceQuery{
+		Tenant: "acme",
+		Type:   "my:doc",
+		ID:     "42",
+	})
+
+	// Assert
+	assertAppError(t, err, app.KindInvalidInput, "invalid resource URN")
+	if repo.called {
+		t.Error("repository was called for an invalid URN")
+	}
+	if got != nil {
+		t.Errorf("Execute returned a resource alongside the error: %v", got)
+	}
+}
+
+// TestPartLongerThan64CharactersIsRejected verifies a part above the URN part length limit is
+// rejected as invalid input without calling the repository.
+func TestPartLongerThan64CharactersIsRejected(t *testing.T) {
+	// Setup
+	repo := &fakeGetRepository{}
+	useCase, err := app.NewGetResource(repo)
+	if err != nil {
+		t.Fatalf("NewGetResource: %v", err)
+	}
+
+	// SUT
+	got, err := useCase.Execute(context.Background(), app.GetResourceQuery{
+		Tenant: strings.Repeat("a", 65),
+		Type:   "document",
+		ID:     "42",
+	})
+
+	// Assert
+	assertAppError(t, err, app.KindInvalidInput, "invalid resource URN")
+	if repo.called {
+		t.Error("repository was called for an invalid URN")
+	}
+	if got != nil {
+		t.Errorf("Execute returned a resource alongside the error: %v", got)
+	}
+}
+
+// TestUnknownResourceIsNotFound verifies a repository's not-found failure becomes an actionable
+// not-found error.
+func TestUnknownResourceIsNotFound(t *testing.T) {
+	// Setup
+	repo := &fakeGetRepository{err: domain.ErrResourceNotFound}
+	useCase, err := app.NewGetResource(repo)
+	if err != nil {
+		t.Fatalf("NewGetResource: %v", err)
+	}
+
+	// SUT
+	got, err := useCase.Execute(context.Background(), app.GetResourceQuery{
+		Tenant: "acme",
+		Type:   "document",
+		ID:     "404",
+	})
+
+	// Assert
+	assertAppError(t, err, app.KindNotFound, "resource not found")
+	if !errors.Is(err, domain.ErrResourceNotFound) {
+		t.Errorf("error %v does not wrap ErrResourceNotFound", err)
+	}
+	if got != nil {
+		t.Errorf("Execute returned a resource alongside the error: %v", got)
+	}
+}
+
+// TestGetResourceWrapsUnexpectedRepositoryErrors verifies any other repository failure is not an
+// *app.Error, still wraps the cause and names the URN for logs.
+func TestGetResourceWrapsUnexpectedRepositoryErrors(t *testing.T) {
+	// Setup
+	cause := errors.New("database down")
+	repo := &fakeGetRepository{err: cause}
+	useCase, err := app.NewGetResource(repo)
+	if err != nil {
+		t.Fatalf("NewGetResource: %v", err)
+	}
+
+	// SUT
+	got, err := useCase.Execute(context.Background(), app.GetResourceQuery{
+		Tenant: "acme",
+		Type:   "document",
+		ID:     "42",
+	})
+
+	// Assert
+	var appErr *app.Error
+	if errors.As(err, &appErr) {
+		t.Errorf("error = %v, want a plain error", err)
+	}
+	if !errors.Is(err, cause) {
+		t.Errorf("error = %v, want it to wrap %v", err, cause)
+	}
+	if !strings.Contains(err.Error(), "urn:gac:acme:document:42") {
+		t.Errorf("error text %q does not name the URN", err)
+	}
+	if got != nil {
+		t.Errorf("Execute returned a resource alongside the error: %v", got)
 	}
 }

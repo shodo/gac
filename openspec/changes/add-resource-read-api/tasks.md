@@ -106,30 +106,30 @@ Design D4 and D5 as revised: the use cases take raw input, validate it and class
 the handler only translates. External behaviour is unchanged, so the specs and service tests stay
 as they are.
 
-- [ ] 7.1 Add `internal/authz/app/errors.go` with `ErrorKind` (`KindInvalidInput`, `KindNotFound`)
+- [x] 7.1 Add `internal/authz/app/errors.go` with `ErrorKind` (`KindInvalidInput`, `KindNotFound`)
   and `Error` (`Kind`, `Message`, `Error`, `Unwrap`) (design D4); verify with unit tests in
   `errors_test.go`: `Error()` with and without a cause, `Unwrap` returning the cause so `errors.Is`
   on a domain sentinel works, and `errors.As` finding an `*Error` through `fmt.Errorf("…: %w")`;
   `make check` passes
-- [ ] 7.2 Change `GetResource.Execute` to take `GetResourceQuery`, build the URN and classify and
+- [x] 7.2 Change `GetResource.Execute` to take `GetResourceQuery`, build the URN and classify and
   wrap errors (design D4); move the invalid-part scenarios ("Forbidden character in a part is
   rejected", "Encoded separator in a part is rejected", "Part longer than 64 characters is
   rejected") and "Unknown resource is not found" into `get_resource_test.go` as listed in design
   D8, including that the repository is not called on invalid input and that an unexpected error is
   not an `*Error` and names the URN; `make check` passes
-- [ ] 7.3 Change `ListResources.Execute` to take `ListResourcesQuery` and return
+- [x] 7.3 Change `ListResources.Execute` to take `ListResourcesQuery` and return
   `ListResourcesResult`, with the defaults, the parsing, the order of the checks and the error
   classification of design D4; move "Default page and page size", "Limits are accepted",
   "Out-of-range or malformed page is rejected", "Out-of-range or malformed page size is rejected"
   and "Invalid page is reported first" into `list_resources_test.go` as listed in design D8;
   `make check` passes
-- [ ] 7.4 Make `ResourceHandler` translate only (design D5): build the queries from the request,
+- [x] 7.4 Make `ResourceHandler` translate only (design D5): build the queries from the request,
   map errors with a single `writeError` (`*app.Error` kind → `400`/`404` with its message, not
   logged; anything else → logged `500`); remove `parsePageRequest`, `errInvalidPage`,
   `errInvalidPageSize`, the default-page constants and every use of `domain` error sentinels from
   the package; rewrite `resource_handler_test.go` as listed in design D8; `go list -deps
   ./internal/authz/http` still shows no `infra` package; `make check` passes
-- [ ] 7.5 Run `make check`, `make service-test` (the service tests pass unchanged),
+- [x] 7.5 Run `make check`, `make service-test` (the service tests pass unchanged),
   `git fetch && make check-branch-name` and `openspec validate add-resource-read-api --strict`;
   all pass. Check again that every scenario in both spec files has a test named after it, now
   that some moved from the handler to the use cases
