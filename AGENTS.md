@@ -25,6 +25,8 @@ A change is complete only when every command above passes.
   directory in `openspec/changes/`. Create the branch before writing the proposal. One change per
   branch, one pull request per branch. CI rejects pull requests that touch `openspec/changes/`
   from any other branch.
+- A change is merged only once it is archived: run `openspec archive <name>` on its branch and
+  commit the result. CI keeps a `change/<name>` pull request red until then.
 - Implement only what the change's specs and tasks describe. If a task is unclear, or the specs
   look wrong or incomplete, stop and report it: never edit the specs to fit the implementation.
 - Mark each task done in `tasks.md` as soon as it is implemented and its tests pass.
