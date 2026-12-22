@@ -50,6 +50,24 @@ jobs:
           # Chosen by whoever opens the pull request: pass it as data, never interpolate it into run.
           HEAD_REF: ${{ github.head_ref }}
         run: scripts/check-branch-name.sh "$HEAD_REF" HEAD^1
+  change-archived:
+    # Pull requests only, like check-branch-name: a change/<name> branch merges only once its
+    # OpenSpec change is archived. Red until `openspec archive <name>` is committed.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: The change of a change/<name> branch is archived
+        env:
+          # Chosen by whoever opens the pull request: pass it as data, never interpolate it into run.
+          HEAD_REF: ${{ github.head_ref }}
+        run: node .factory/scripts/check-change-archived.mjs
   factory-scripts:
     # The factory's pipeline scripts (.factory/scripts/), tested with Node's own test runner.
     runs-on: ubuntu-latest
