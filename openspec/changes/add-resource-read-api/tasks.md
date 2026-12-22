@@ -47,7 +47,7 @@ sections used by the existing adapter tests.
 
 ## 4. HTTP handler
 
-- [ ] 4.1 Add `internal/authz/http/resource_handler.go` with `ResourceHandler`,
+- [x] 4.1 Add `internal/authz/http/resource_handler.go` with `ResourceHandler`,
   `NewResourceHandler`, `Register`, the get route, the resource representation and `writeJSON`
   (design D5, D6); verify with `httptest` unit tests, a fake `resourceGetter` and a fake
   `resourceLister`, for "Resource fields", "Stored resource is returned", "Unknown resource is not
@@ -55,7 +55,7 @@ sections used by the existing adapter tests.
   "Part longer than 64 characters is rejected" and "POST to a resource endpoint is rejected"
   (`DELETE` on the get route: `405`, `Allow: GET, HEAD`, body `{"error":"method not allowed"}`
   through the fallback route of design D5); `make check` passes
-- [ ] 4.2 Add the list route with `page`, `page_size` and the `page`, `page_size`, `total_count`
+- [x] 4.2 Add the list route with `page`, `page_size` and the `page`, `page_size`, `total_count`
   response fields (design D5: defaults 1 and 100, page checked first); verify with unit tests for
   "Empty store lists no resources" (body exactly
   `{"resources":[],"page":1,"page_size":100,"total_count":0}`), "Unknown query parameters are
@@ -64,12 +64,12 @@ sections used by the existing adapter tests.
   is rejected" (one subtest per value of each scenario), "Invalid page is reported first", "POST to
   a resource endpoint is rejected" (`POST` on the list route), and that `page` and `page_size`
   from the query reach the fake lister unchanged; `make check` passes
-- [ ] 4.3 Map unexpected errors to `500 {"error":"internal error"}` and log them on both routes
+- [x] 4.3 Map unexpected errors to `500 {"error":"internal error"}` and log them on both routes
   (design D5); verify with unit tests for "Database failure is reported as an internal error"
   (each fake returns an error; the body does not contain the error text; a `slog` handler writing to
   a buffer records an error-level entry) and "Request without credentials succeeds" (both routes,
   no `Authorization` header, `200`); `make check` passes
-- [ ] 4.4 Add the `/api/v1/` catch-all answering `404 {"error":"not found"}` (design D5); verify
+- [x] 4.4 Add the `/api/v1/` catch-all answering `404 {"error":"not found"}` (design D5); verify
   with unit tests for "Path with a missing segment is not found", "Path with an extra segment is
   not found", "Trailing slash on the list path is not found" and "Unknown API path is not found"
   (`GET` and `POST`), each checking `Content-Type: application/json` and the exact body, and that
