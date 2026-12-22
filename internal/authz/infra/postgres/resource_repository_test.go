@@ -97,3 +97,25 @@ func TestDeleteRejectsZeroURN(t *testing.T) {
 		t.Errorf("error %q does not wrap ErrInvalidResourceURN", err)
 	}
 }
+
+// TestListRejectsZeroRequest verifies List rejects a zero page request as an invalid page number
+// before touching the database.
+func TestListRejectsZeroRequest(t *testing.T) {
+	// Setup
+	ctx := testContext(t)
+	repo := mustRepository(t)
+
+	// SUT
+	page, err := repo.List(ctx, domain.ResourcePageRequest{})
+
+	// Assert
+	if err == nil {
+		t.Fatal("List accepted a zero page request")
+	}
+	if !errors.Is(err, domain.ErrInvalidPageNumber) {
+		t.Errorf("error %q does not wrap ErrInvalidPageNumber", err)
+	}
+	if len(page.Resources()) != 0 || page.TotalCount() != 0 {
+		t.Errorf("List returned a page alongside the error: %d resources, total %d", len(page.Resources()), page.TotalCount())
+	}
+}

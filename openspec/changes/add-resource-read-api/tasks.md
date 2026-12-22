@@ -20,13 +20,13 @@ sections used by the existing adapter tests.
 
 ## 2. Listing in the repository
 
-- [ ] 2.1 Add `List` to `domain.ResourceRepository` and implement it in
+- [x] 2.1 Add `List` to `domain.ResourceRepository` and implement it in
   `internal/authz/infra/postgres.ResourceRepository` with the count and page queries of design D3
   in one read-only `REPEATABLE READ` transaction (rows rebuilt with `NewResourceURN`/`NewResource`)
   and the zero-request guard of design D2; verify with a unit test (unused pool, no tag) that
   `List` with `ResourcePageRequest{}` returns an error wrapping `ErrInvalidPageNumber`; `make
   check` passes
-- [ ] 2.2 Add `servicetest` adapter tests for "Parts are compared in turn", "A shorter part comes
+- [x] 2.2 Add `servicetest` adapter tests for "Parts are compared in turn", "A shorter part comes
   before a longer one it starts", "First page", "Later page", "Page after the last one", "Listing
   an empty store" and "Database failure while listing" (closed pool; the error matches none of the
   three resource sentinels); `make service-test` and `make check` pass
