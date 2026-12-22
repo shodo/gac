@@ -10,9 +10,9 @@ import (
 	"github.com/shodo/gac/internal/health/app"
 )
 
-// ReadinessChecker runs a readiness check.
+// ReadinessChecker runs a readiness check. *app.CheckReadiness satisfies it.
 type ReadinessChecker interface {
-	Check(ctx context.Context) app.Report
+	Execute(ctx context.Context, query app.CheckReadinessQuery) app.Report
 }
 
 // Handler serves GET /health/live and GET /health/ready.
@@ -51,7 +51,7 @@ func (h *Handler) live(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (h *Handler) ready(w http.ResponseWriter, r *http.Request) {
-	report := h.readiness.Check(r.Context())
+	report := h.readiness.Execute(r.Context(), app.CheckReadinessQuery{})
 	if !report.Ready() {
 		h.logger.WarnContext(r.Context(), "readiness check failed", "database", report.Database(), "error", report.Cause())
 		h.write(w, http.StatusServiceUnavailable, readyBody{

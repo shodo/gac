@@ -39,29 +39,33 @@ func (r Report) Database() Status { return r.database }
 // Cause is why the check failed, nil when ready. It is meant for logs, never for clients.
 func (r Report) Cause() error { return r.cause }
 
-// Readiness checks whether gac is ready to serve traffic.
-type Readiness struct {
+// CheckReadinessQuery is the input of CheckReadiness. It is empty: the check needs nothing from
+// the caller.
+type CheckReadinessQuery struct{}
+
+// CheckReadiness checks whether gac is ready to serve traffic.
+type CheckReadiness struct {
 	database Pinger
 	timeout  time.Duration
 }
 
-// NewReadiness builds a readiness check that pings database within timeout.
-func NewReadiness(database Pinger, timeout time.Duration) (*Readiness, error) {
+// NewCheckReadiness builds a readiness check that pings database within timeout.
+func NewCheckReadiness(database Pinger, timeout time.Duration) (*CheckReadiness, error) {
 	if database == nil {
-		return nil, errors.New("readiness: database pinger is required")
+		return nil, errors.New("check readiness: database pinger is required")
 	}
 	if timeout <= 0 {
-		return nil, errors.New("readiness: timeout must be positive")
+		return nil, errors.New("check readiness: timeout must be positive")
 	}
-	return &Readiness{database: database, timeout: timeout}, nil
+	return &CheckReadiness{database: database, timeout: timeout}, nil
 }
 
-// Check pings the database. A ping that fails or does not answer within the timeout makes the
+// Execute pings the database. A ping that fails or does not answer within the timeout makes the
 // report unavailable.
-func (r *Readiness) Check(ctx context.Context) Report {
-	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+func (uc *CheckReadiness) Execute(ctx context.Context, _ CheckReadinessQuery) Report {
+	ctx, cancel := context.WithTimeout(ctx, uc.timeout)
 	defer cancel()
-	if err := r.database.Ping(ctx); err != nil {
+	if err := uc.database.Ping(ctx); err != nil {
 		return Report{database: StatusUnavailable, cause: err}
 	}
 	return Report{database: StatusOK}
