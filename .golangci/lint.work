@@ -1,0 +1,9 @@
+// Workspace used only by `make lint` (GOWORK): it adds the module of gac's own lint rules
+// (.golangci/ruleguard) next to gac, so that the rules can import the ruleguard DSL while gac's
+// go.mod stays free of it. Builds and tests do not use it.
+go 1.27.3
+
+use (
+	..
+	./ruleguard
+)
