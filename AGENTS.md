@@ -58,6 +58,19 @@ service-tests/            service tests
 - Value objects are immutable, compared by value and validated when created.
 - Changes to an aggregate go through its root.
 - Repository interfaces live in `domain`; their implementations live in `infra`.
+- Use cases live in `app/`, one type per use case, named with a verb and an object
+  (`GetResource`, `AddResource`), with a single method `Execute(ctx, input)`. The input is a
+  plain struct holding the caller's raw values, named after the use case with the suffix `Query`
+  for a use case that only reads (`GetResourceQuery`) or `Command` for one that changes state
+  (`AddResourceCommand`). The use case builds the domain values from it, validates it and applies
+  defaults.
+- A use case returns either an `*app.Error`, for a failure the caller can act on, or any other
+  error wrapped with its context (`fmt.Errorf("getting resource %s: %w", urn, err)`), which callers
+  treat as unexpected. An `*app.Error` has a kind (such as invalid input or not found) and a public
+  message that names the field and the rule it breaks (`limit: must be between 1 and 100`), never
+  the value received. Each bounded context defines its own `Error` in its `app` package.
+- Handlers only translate: request → use case input, result → response, error kind → status.
+  They never validate input, apply defaults or match domain errors; they log only unexpected errors.
 
 ## Go style
 
