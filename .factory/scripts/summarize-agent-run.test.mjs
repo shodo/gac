@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseEvents, summarize, safeText, renderSummary, reportFiles } from './summarize-agent-run.mjs';
+import { parseEvents, summarize, safeText, renderSummary, reportFiles, summarizeTimes, unionLength, renderTimes } from './summarize-agent-run.mjs';
 import { containsKey } from './lib/text.mjs';
 
 const KEY = 'sk-zen-0123456789abcdefghijKLMN';
@@ -123,4 +123,78 @@ test('a kept change name does not let the key through', () => {
   const files = reportFiles({ summary: s, key: KEY, change: 'add-resource-read-api' });
   // Assert
   assert.equal(files['final-report.txt'], '[report left out: it contained the API key]');
+});
+
+// A tool call that ran from `start` to `end` (milliseconds), as opencode run --format json writes it.
+const timedTool = (name, start, end, command) => ({
+  type: 'tool_use',
+  timestamp: end,
+  part: { tool: name, state: { status: 'completed', input: command ? { command } : {}, time: { start, end } } },
+});
+const at = (type, timestamp) => ({ type, timestamp, part: {} });
+
+test('summarizeTimes splits the run between the model and the tools', () => {
+  // Setup: a 100 s run with 30 s of tools.
+  const events = [
+    at('step_start', 1_000),
+    timedTool('read', 5_000, 10_000),
+    timedTool('bash', 20_000, 45_000, 'make check'),
+    at('step_finish', 101_000),
+  ];
+  // SUT
+  const times = summarizeTimes(events);
+  // Assert
+  assert.equal(times.totalMs, 100_000);
+  assert.equal(times.toolsMs, 30_000);
+  assert.equal(times.modelMs, 70_000);
+});
+
+test('summarizeTimes counts tools that overlap only once', () => {
+  // Why: tools can run side by side; summing them would make tools longer than the run.
+  // Setup: two calls of 10 s that overlap by 5 s.
+  const events = [timedTool('read', 0 + 1, 10_001), timedTool('grep', 5_001, 15_001)];
+  // SUT
+  const times = summarizeTimes(events);
+  // Assert
+  assert.equal(times.toolsMs, 15_000);
+  assert.equal(unionLength([{ start: 0, end: 10 }, { start: 5, end: 15 }, { start: 20, end: 25 }]), 20);
+});
+
+test('summarizeTimes groups bash commands by their first two words, slowest first', () => {
+  // Setup: three verifications and one git call.
+  const events = [
+    timedTool('bash', 1_000, 61_000, 'make check'),
+    timedTool('bash', 70_000, 100_000, 'make  check'),
+    timedTool('bash', 110_000, 120_000, 'make service-test'),
+    timedTool('bash', 130_000, 131_000, 'git commit -m "feat: x"'),
+  ];
+  // SUT
+  const times = summarizeTimes(events);
+  // Assert
+  assert.deepEqual(times.byCommand, [
+    { name: 'make check', calls: 2, ms: 90_000 },
+    { name: 'make service-test', calls: 1, ms: 10_000 },
+    { name: 'git commit', calls: 1, ms: 1_000 },
+  ]);
+  assert.deepEqual(times.byTool, [{ name: 'bash', calls: 4, ms: 101_000 }]);
+});
+
+test('summarizeTimes leaves out tool calls without times', () => {
+  // Setup: a call with no state.time, and one whose end comes before its start.
+  const events = [tool('read'), timedTool('edit', 5_000, 1_000)];
+  // SUT
+  const times = summarizeTimes(events);
+  // Assert
+  assert.equal(times.toolsMs, 0);
+  assert.deepEqual(times.byTool, []);
+});
+
+test('the time section redacts long tokens in command words', () => {
+  // Setup: a command whose first words carry a long token.
+  const times = summarizeTimes([timedTool('bash', 1_000, 2_000, 'echo 0123456789abcdefghijklmn')]);
+  // SUT
+  const out = renderTimes(times, KEY);
+  // Assert
+  assert.ok(out.includes('echo [redacted]'));
+  assert.ok(!out.includes('0123456789abcdefghijklmn'));
 });
