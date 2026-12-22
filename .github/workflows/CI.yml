@@ -7,8 +7,9 @@
 # the checks that count run, on the commit that will be merged, and again on any later push.
 # A skipped job counts as passed for a required check, but this opens no gap: until the change is
 # archived, change-archived is red and blocks the merge on its own.
-# Other pull requests and pushes to main run every check, as change-archived passes (or is
-# skipped, on push) for them.
+# Other pull requests run check and factory-scripts on every push, as change-archived passes for
+# them, but never service-test: whoever opens them runs the service tests locally first, and the
+# run after the merge, on main, reports a main that they break. Pushes to main run every check.
 name: CI
 on:
   push:
@@ -38,9 +39,10 @@ jobs:
         run: make check
   service-test:
     needs: change-archived
-    # On a pull request, only once change-archived passes (see the header); on push to main,
-    # always. !cancelled(): a skipped change-archived (push) must not skip this job.
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.change-archived.result == 'success') }}
+    # On push to main, always; on a pull request, only from change/<name> and once the change is
+    # archived (see the header). !cancelled(): a skipped change-archived (push) must not skip
+    # this job.
+    if: ${{ !cancelled() && (github.event_name == 'push' || (startsWith(github.head_ref, 'change/') && needs.change-archived.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
