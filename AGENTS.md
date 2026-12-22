@@ -79,8 +79,12 @@ Object-oriented design, expressed in idiomatic Go:
   (`maxPartLength`, not `64`), declared next to the code that uses it. Constants use MixedCaps
   like any Go name, never `SCREAMING_SNAKE_CASE`. Test data may stay literal. `make lint`
   enforces this for numbers other than 0 and 1, and for strings repeated three times or more.
-- Do not weaken `.golangci.yml` or add `//nolint` to make a check pass: fix the code. If a rule
-  is wrong for a case, say so in the change's design.
+- Do not weaken `.golangci.yml` or the rules in `.golangci/`, or add `//nolint` to make a check
+  pass: fix the code. If a rule is wrong for a case, say so in the change's design.
+- SQL text is always a constant, and every value goes in as a parameter (`$1`, `$2`, ...): never
+  build a query with `+`, `fmt.Sprintf` or `strings.Builder`. Names (databases, tables) cannot be
+  parameters: when test code must build DDL with one, quote it with `pgx.Identifier{name}.Sanitize()`.
+  `make lint` enforces the rule outside tests (`.golangci/ruleguard/rules.go`).
 
 ## Dependencies
 
@@ -88,7 +92,9 @@ Use only the Go standard library. A third-party module may be added only when th
 the current change introduces it explicitly and explains why the standard library is not enough.
 
 Development tools are not dependencies of gac: they run through `go run module@version`, pinned
-in the `Makefile`, and stay out of `go.mod`. Today this is only golangci-lint.
+in the `Makefile`, and stay out of `go.mod`. Today this is only golangci-lint. gac's own lint
+rules live in a separate module, `.golangci/ruleguard`, so that the library they need stays out
+of gac's `go.mod` too.
 
 ## Database
 

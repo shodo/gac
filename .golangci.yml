@@ -12,7 +12,18 @@ linters:
   default: standard
   enable:
     - revive
+    - gocritic
   settings:
+    gocritic:
+      # Only gac's own rules (.golangci/ruleguard/rules.go), not gocritic's default checks.
+      disable-all: true
+      enabled-checks:
+        - ruleguard
+      settings:
+        ruleguard:
+          rules: ${base-path}/.golangci/ruleguard/rules.go
+          # A rules file that fails to load fails the lint, instead of checking nothing.
+          failOn: all
     revive:
       # Only the rules listed here are enabled.
       rules:
@@ -29,7 +40,9 @@ linters:
     presets:
       - std-error-handling
     rules:
-      # Test data may stay literal.
+      # Test data may stay literal. Test helpers may build DDL with database names
+      # (pgx.Identifier.Sanitize): they never run against a production database.
       - path: _test\.go
         linters:
           - revive
+          - gocritic
