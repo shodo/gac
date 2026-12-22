@@ -8,25 +8,28 @@ sections used by the existing adapter tests.
 ## 1. Resource page types
 
 - [ ] 1.1 Add `internal/authz/domain/resource_page.go` with `ResourcePageRequest`,
-  `NewResourcePageRequest`, `ResourcePage`, `NewResourcePage` and `ErrInvalidPageSize` (design
-  D1); verify with unit tests in `resource_page_test.go` for "Page size out of range is rejected"
-  (0 and 1001 rejected wrapping `ErrInvalidPageSize`; 1 and 1000 accepted), `After()` reporting
-  `false` for the zero URN and the URN otherwise, `NewResourcePage` rejecting a nil entry, and
-  `Resources()` returning a copy; `go list -deps ./internal/authz/domain` shows only standard
-  library packages; `make check` passes
+  `NewResourcePageRequest`, `ResourcePage`, `NewResourcePage`, `ErrInvalidPageNumber` and
+  `ErrInvalidPageSize` (design D1); verify with unit tests in `resource_page_test.go` for "Page
+  size out of range is rejected" (0 and 1001 rejected wrapping `ErrInvalidPageSize`; 1 and 1000
+  accepted), "Page number out of range is rejected" (0 and 1000001 rejected wrapping
+  `ErrInvalidPageNumber`; 1 and 1000000 accepted), the number checked before the size, `Offset()`
+  (page 1 → 0, page 3 of size 50 → 100, page 1000000 of size 1000 → 999999000), `NewResourcePage`
+  rejecting a nil entry, a negative total and more resources than the total, and `Resources()`
+  returning a copy; `go list -deps ./internal/authz/domain` shows only standard library packages;
+  `make check` passes
 
 ## 2. Listing in the repository
 
 - [ ] 2.1 Add `List` to `domain.ResourceRepository` and implement it in
-  `internal/authz/infra/postgres.ResourceRepository` with the two keyset queries of design D3
-  (`LIMIT size + 1`, rows rebuilt with `NewResourceURN`/`NewResource`) and the zero-request guard
-  of design D2; verify with a unit test (unused pool, no tag) that `List` with
-  `ResourcePageRequest{}` returns an error wrapping `ErrInvalidPageSize`; `make check` passes
+  `internal/authz/infra/postgres.ResourceRepository` with the count and page queries of design D3
+  in one read-only `REPEATABLE READ` transaction (rows rebuilt with `NewResourceURN`/`NewResource`)
+  and the zero-request guard of design D2; verify with a unit test (unused pool, no tag) that
+  `List` with `ResourcePageRequest{}` returns an error wrapping `ErrInvalidPageNumber`; `make
+  check` passes
 - [ ] 2.2 Add `servicetest` adapter tests for "Parts are compared in turn", "A shorter part comes
-  before a longer one it starts", "First page", "Page after a resource URN", "Page after a URN
-  that is not stored", "Listing an empty store" and "Database failure while listing" (closed pool;
-  the error matches none of the three resource sentinels); `make service-test` and `make check`
-  pass
+  before a longer one it starts", "First page", "Later page", "Page after the last one", "Listing
+  an empty store" and "Database failure while listing" (closed pool; the error matches none of the
+  three resource sentinels); `make service-test` and `make check` pass
 
 ## 3. Application service
 
@@ -47,14 +50,15 @@ sections used by the existing adapter tests.
   is rejected" and "POST to a resource endpoint is rejected" (`DELETE` on the get route: `405`,
   `Allow: GET, HEAD`, body `{"error":"method not allowed"}` through the fallback route of design
   D5); `make check` passes
-- [ ] 4.2 Add the list route with `limit`, `cursor` and `next_cursor` (design D5: default 100,
-  cursor as `base64.RawURLEncoding` of the canonical URN); verify with unit tests for "Empty store
-  lists no resources" (body exactly `{"resources":[]}`), "Unknown query parameters are ignored",
-  "Default page size", "Requested page size", "Maximum page size is accepted", "Out-of-range or
-  malformed limit is rejected" (one subtest per value of the scenario), "Malformed cursor is
-  rejected", "POST to a resource endpoint is rejected" (`POST` on the list route), a cursor round
-  trip (the `next_cursor` of one response, sent back, reaches the fake as `After()` equal to the
-  page's last URN), and no `next_cursor` when the page has no more; `make check` passes
+- [ ] 4.2 Add the list route with `page`, `page_size` and the `page`, `page_size`, `total_count`
+  response fields (design D5: defaults 1 and 100, page checked first); verify with unit tests for
+  "Empty store lists no resources" (body exactly
+  `{"resources":[],"page":1,"page_size":100,"total_count":0}`), "Unknown query parameters are
+  ignored", "Default page and page size", "Page after the last one is empty", "Limits are
+  accepted", "Out-of-range or malformed page size is rejected" and "Out-of-range or malformed page
+  is rejected" (one subtest per value of each scenario), "Invalid page is reported first", "POST to
+  a resource endpoint is rejected" (`POST` on the list route), and that `page` and `page_size`
+  from the query reach the fake unchanged; `make check` passes
 - [ ] 4.3 Map unexpected errors to `500 {"error":"internal error"}` and log them on both routes
   (design D5); verify with unit tests for "Database failure is reported as an internal error"
   (fake returns an error; the body does not contain the error text; a `slog` handler writing to
@@ -74,14 +78,13 @@ sections used by the existing adapter tests.
   `insertResource(t, db, tenant, type, id)` and `do(t, method, path)` returning status, headers
   and body (design D8); existing service tests still pass under `make service-test`
 - [ ] 5.3 Add `service-tests/resources_test.go` with service tests for a get-by-URN happy path,
-  "Resources are listed in URN order", "Path parts are case-sensitive", "Exact last page has no
-  cursor", "Walking every page lists every resource once", "Changes between pages do not repeat or
-  skip resources", "Path with a missing segment is not found" (proves the catch-all is wired) and
-  "Database failure is reported as an internal error" (database dropped; the
-  container's stderr has an error entry); `make service-test` passes
+  "Resources are listed in URN order", "Path parts are case-sensitive", "Walking every page lists
+  every resource once", "Path with a missing segment is not found" (proves the catch-all is wired)
+  and "Database failure is reported as an internal error" (database dropped; the container's
+  stderr has an error entry); `make service-test` passes
 - [ ] 5.4 Add a "Resource endpoints" section to `README.md` next to "Health endpoints": both
-  routes, the resource representation, `limit` (default 100, 1–1000), `cursor`/`next_cursor`,
-  the error bodies with their status codes, and that the endpoints are open to every caller for
+  routes, the resource representation, `page` (default 1, 1–1000000), `page_size` (default 100,
+  1–1000) and `total_count`, the error bodies with their status codes, and that the endpoints are open to every caller for
   now; verify that the documented examples match the service tests' expectations
 
 ## 6. Final verification

@@ -12,9 +12,9 @@ format to share.
 
 - Add `GET /api/v1/resources/{tenant}/{type}/{id}`: returns the resource with that URN, `404` when
   none is stored, `400` when a part is not a valid URN part.
-- Add `GET /api/v1/resources`: lists every stored resource in URN order, one page at a time, with
-  cursor pagination (`limit` and `cursor` query parameters, `next_cursor` in the response). No
-  filters.
+- Add `GET /api/v1/resources`: lists stored resources in URN order, one numbered page at a time
+  (`page` and `page_size` query parameters), with the total number of resources, so a paginated,
+  numbered data table can use it directly. No filters.
 - Both endpoints accept only `GET` and `HEAD`, answer JSON, and report failures with a JSON error
   body that never exposes internal details (`500` for anything unexpected, such as an unreachable
   database).
@@ -25,7 +25,8 @@ format to share.
   handler in `internal/authz/http`, and wire repository, service and handler in `cmd/gac`.
 
 Not in this change: adding, replacing or deleting resources over HTTP; filters or search;
-authentication and authorization of callers; a total count of resources; resource attributes.
+authentication and authorization of callers; sorting by anything but the URN; resource
+attributes.
 
 ## Capabilities
 
@@ -37,8 +38,8 @@ authentication and authorization of callers; a total count of resources; resourc
 
 ### Modified Capabilities
 
-- `resources`: adds listing stored resources in URN order, a page at a time, starting after a
-  given resource URN.
+- `resources`: adds the URN order and listing stored resources in numbered pages, with the total
+  count.
 
 ## Impact
 
@@ -48,6 +49,6 @@ authentication and authorization of callers; a total count of resources; resourc
 - `cmd/gac`: builds the resource repository, the application service and the handler on the
   existing pool and mux.
 - Public API: two new endpoints under `/api/v1/resources`. Existing health endpoints unchanged.
-- Database: no migration. Listing uses the existing unique index on
+- Database: no migration. Listing and counting use the existing unique index on
   `(urn_tenant, urn_type, urn_id)`, whose columns already use `COLLATE "C"`.
 - No new dependency, no configuration change.

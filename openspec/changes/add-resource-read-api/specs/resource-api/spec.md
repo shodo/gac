@@ -66,9 +66,10 @@ part. The body SHALL NOT echo the rejected value.
 
 ### Requirement: Listing resources over HTTP
 gac SHALL answer `GET /api/v1/resources` with status `200`, the header
-`Content-Type: application/json` and a body `{"resources":[...]}` holding one page of stored
-resources in URN order (the order of the `resources` capability), each in the resource
-representation. The endpoint SHALL accept no filter.
+`Content-Type: application/json` and a body
+`{"resources":[...],"page":<n>,"page_size":<n>,"total_count":<n>}`: one page of stored resources in
+URN order (the order of the `resources` capability), each in the resource representation, the page
+number and page size used, and the number of resources stored. The endpoint SHALL accept no filter.
 
 #### Scenario: Resources are listed in URN order
 - **GIVEN** the resources `urn:gac:beta:document:1`, `urn:gac:acme:document:2` and
@@ -76,82 +77,69 @@ representation. The endpoint SHALL accept no filter.
 - **WHEN** a client sends `GET /api/v1/resources`
 - **THEN** gac answers `200` with `Content-Type: application/json` and a body whose `resources`
   are, in order, `urn:gac:acme:Document:3`, `urn:gac:acme:document:2` and `urn:gac:beta:document:1`,
-  and which has no `next_cursor`
+  with `page` `1`, `page_size` `100` and `total_count` `3`
 
 #### Scenario: Empty store lists no resources
 - **GIVEN** no resource is stored
 - **WHEN** a client sends `GET /api/v1/resources`
-- **THEN** gac answers `200` with the body `{"resources":[]}`
+- **THEN** gac answers `200` with the body
+  `{"resources":[],"page":1,"page_size":100,"total_count":0}`
 
 #### Scenario: Unknown query parameters are ignored
 - **GIVEN** the resources `urn:gac:acme:document:1` and `urn:gac:beta:document:1` are stored
 - **WHEN** a client sends `GET /api/v1/resources?tenant=acme`
-- **THEN** gac answers `200` and lists both resources
+- **THEN** gac answers `200` and lists both resources, with `total_count` `2`
 
-### Requirement: Page size
-gac SHALL return at most `limit` resources per page, where `limit` is a query parameter holding a
-decimal integer from 1 to 1000. Without `limit`, a page SHALL hold at most 100 resources.
+### Requirement: Page number and page size
+gac SHALL return the page numbered by the query parameter `page`, counted from 1, of at most
+`page_size` resources: page `n` holds the resources at positions `(n-1)×page_size+1` to
+`n×page_size` in URN order. `page` SHALL default to 1 and `page_size` to 100.
 
-#### Scenario: Default page size
+#### Scenario: Default page and page size
 - **GIVEN** 101 resources are stored
 - **WHEN** a client sends `GET /api/v1/resources`
-- **THEN** the response lists the first 100 resources in URN order and has a `next_cursor`
+- **THEN** the response lists the first 100 resources in URN order, with `page` `1`, `page_size`
+  `100` and `total_count` `101`
 
-#### Scenario: Requested page size
-- **GIVEN** the resources `urn:gac:acme:document:1`, `urn:gac:acme:document:2` and
-  `urn:gac:acme:document:3` are stored
-- **WHEN** a client sends `GET /api/v1/resources?limit=2`
-- **THEN** the response lists `urn:gac:acme:document:1` and `urn:gac:acme:document:2` and has a
-  `next_cursor`
+#### Scenario: Walking every page lists every resource once
+- **GIVEN** the resources `urn:gac:acme:document:1` to `urn:gac:acme:document:5` are stored
+- **WHEN** a client sends `GET /api/v1/resources?page_size=2` with `page` set to `1`, `2` and `3`
+- **THEN** the pages list `1` and `2`, then `3` and `4`, then `5`, each with `total_count` `5`
 
-#### Scenario: Maximum page size is accepted
-- **WHEN** a client sends `GET /api/v1/resources?limit=1000`
+#### Scenario: Page after the last one is empty
+- **GIVEN** the resources `urn:gac:acme:document:1` to `urn:gac:acme:document:3` are stored
+- **WHEN** a client sends `GET /api/v1/resources?page=3&page_size=2`
+- **THEN** gac answers `200` with the body `{"resources":[],"page":3,"page_size":2,"total_count":3}`
+
+#### Scenario: Limits are accepted
+- **WHEN** a client sends `GET /api/v1/resources` with `page_size=1000`, or with `page=1000000`
 - **THEN** gac answers `200`
 
 ### Requirement: Invalid page size is rejected
 gac SHALL answer `GET /api/v1/resources` with status `400` and the JSON body
-`{"error":"invalid limit"}` when `limit` is present but is not a decimal integer from 1 to 1000.
+`{"error":"invalid page size"}` when `page_size` is present but is not a decimal integer from 1 to
+1000.
 
-#### Scenario: Out-of-range or malformed limit is rejected
-- **WHEN** a client sends `GET /api/v1/resources` with `limit` set to `0`, `1001`, `-1`, `abc`,
+#### Scenario: Out-of-range or malformed page size is rejected
+- **WHEN** a client sends `GET /api/v1/resources` with `page_size` set to `0`, `1001`, `-1`, `abc`,
   `1.5` or an empty value
 - **THEN** gac answers `400` with `Content-Type: application/json` and the body
-  `{"error":"invalid limit"}`
+  `{"error":"invalid page size"}`
 
-### Requirement: Cursor pagination
-When more resources follow a page, gac SHALL add to the body a field `next_cursor`, an opaque
-string. A request with the query parameter `cursor` set to that value SHALL return the next page:
-the resources that follow, in URN order, the last resource of the previous page. The last page
-SHALL have no `next_cursor`.
-
-#### Scenario: Walking every page lists every resource once
-- **GIVEN** the resources `urn:gac:acme:document:1` to `urn:gac:acme:document:5` are stored
-- **WHEN** a client lists with `limit=2`, then follows each `next_cursor` until a page has none
-- **THEN** it gets three pages, listing `1` and `2`, then `3` and `4`, then `5`, and the last page
-  has no `next_cursor`
-
-#### Scenario: Exact last page has no cursor
-- **GIVEN** exactly two resources are stored
-- **WHEN** a client sends `GET /api/v1/resources?limit=2`
-- **THEN** the response lists both resources and has no `next_cursor`
-
-#### Scenario: Changes between pages do not repeat or skip resources
-- **GIVEN** the resources `urn:gac:acme:document:1` to `urn:gac:acme:document:4` are stored and a
-  client got the first page with `limit=2`
-- **WHEN** the resource `urn:gac:acme:document:2` is deleted, `urn:gac:acme:document:0` is added,
-  and the client requests the page after that first page's `next_cursor`
-- **THEN** the page lists `urn:gac:acme:document:3` and `urn:gac:acme:document:4`
-
-### Requirement: Invalid cursor is rejected
+### Requirement: Invalid page number is rejected
 gac SHALL answer `GET /api/v1/resources` with status `400` and the JSON body
-`{"error":"invalid cursor"}` when `cursor` is present but is not a value gac could have returned as
-`next_cursor`.
+`{"error":"invalid page"}` when `page` is present but is not a decimal integer from 1 to 1000000.
+When both `page` and `page_size` are invalid, the page error SHALL be reported.
 
-#### Scenario: Malformed cursor is rejected
-- **WHEN** a client sends `GET /api/v1/resources` with `cursor` set to `not-a-cursor!` or an empty
-  value
+#### Scenario: Out-of-range or malformed page is rejected
+- **WHEN** a client sends `GET /api/v1/resources` with `page` set to `0`, `1000001`, `-1`, `abc`,
+  `1.5` or an empty value
 - **THEN** gac answers `400` with `Content-Type: application/json` and the body
-  `{"error":"invalid cursor"}`
+  `{"error":"invalid page"}`
+
+#### Scenario: Invalid page is reported first
+- **WHEN** a client sends `GET /api/v1/resources?page=0&page_size=0`
+- **THEN** gac answers `400` with the body `{"error":"invalid page"}`
 
 ### Requirement: Resource endpoints are open to every caller
 gac SHALL serve the resource endpoints to any caller, without requiring credentials, and SHALL

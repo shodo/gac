@@ -16,35 +16,38 @@ uppercase letter comes before every lowercase letter, and a digit and `-` before
 - **THEN** the order is `urn:gac:acme:doc:9`, `urn:gac:acme:doc-x:1`
 
 ### Requirement: Listing resources in pages
-gac SHALL list stored resources in URN order, at most a requested number at a time (from 1 to
-1000), either from the first resource or from the first resource that follows a given resource URN
-in URN order. That URN need not be stored. A page SHALL tell whether more resources follow it.
+gac SHALL list stored resources in URN order, one numbered page at a time: page `n` (from 1 to
+1000000) of size `s` (from 1 to 1000) holds the resources at positions `(n-1)×s+1` to `n×s`. Each
+page SHALL also give the number of resources stored, counted at the same moment as the page.
 
 #### Scenario: First page
 - **GIVEN** the resources `urn:gac:acme:document:1` to `urn:gac:acme:document:3` are stored
-- **WHEN** the first 2 resources are listed
-- **THEN** the page holds `urn:gac:acme:document:1` and `urn:gac:acme:document:2`, and more
-  resources follow it
+- **WHEN** page 1 of size 2 is listed
+- **THEN** the page holds `urn:gac:acme:document:1` and `urn:gac:acme:document:2`, and the total
+  count is 3
 
-#### Scenario: Page after a resource URN
+#### Scenario: Later page
 - **GIVEN** the resources `urn:gac:acme:document:1` to `urn:gac:acme:document:3` are stored
-- **WHEN** 2 resources are listed after `urn:gac:acme:document:1`
-- **THEN** the page holds `urn:gac:acme:document:2` and `urn:gac:acme:document:3`, and no resource
-  follows it
+- **WHEN** page 2 of size 2 is listed
+- **THEN** the page holds only `urn:gac:acme:document:3`, and the total count is 3
 
-#### Scenario: Page after a URN that is not stored
-- **GIVEN** the resources `urn:gac:acme:document:1` and `urn:gac:acme:document:3` are stored
-- **WHEN** 10 resources are listed after `urn:gac:acme:document:2`
-- **THEN** the page holds only `urn:gac:acme:document:3`
+#### Scenario: Page after the last one
+- **GIVEN** the resources `urn:gac:acme:document:1` to `urn:gac:acme:document:3` are stored
+- **WHEN** page 3 of size 2 is listed
+- **THEN** the page is empty, and the total count is 3
 
 #### Scenario: Listing an empty store
 - **GIVEN** no resource is stored
-- **WHEN** the first 10 resources are listed
-- **THEN** the page is empty and no resource follows it
+- **WHEN** page 1 of size 10 is listed
+- **THEN** the page is empty, and the total count is 0
 
 #### Scenario: Page size out of range is rejected
-- **WHEN** a page of 0 or of 1001 resources is requested
+- **WHEN** a page of size 0 or 1001 is requested
 - **THEN** it is rejected with an "invalid page size" error
+
+#### Scenario: Page number out of range is rejected
+- **WHEN** page 0 or page 1000001 is requested
+- **THEN** it is rejected with an "invalid page number" error
 
 #### Scenario: Database failure while listing
 - **GIVEN** the database cannot be reached

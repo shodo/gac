@@ -21,15 +21,16 @@ Requirements are in `specs/resource-api/spec.md` and `specs/resources/spec.md`.
 ## Goals / Non-Goals
 
 **Goals:**
-- Pages that stay correct and cheap however many resources are stored: each page is one index
-  range scan, whatever its position.
+- Pages a numbered data table can use directly: a page number, a page size and the total count,
+  so the client can show "page 3 of 12" and jump to any page.
 - A layering the write endpoints and authorization can extend without moving code: handler →
   application service → repository port.
 
 **Non-Goals:**
 - A shared HTTP/JSON package across bounded contexts (see D6).
-- Strong consistency across pages: each page is its own query, not a snapshot.
-- A total count, backward paging or `prev_cursor`.
+- Stable pages across requests: each request reads the store as it is then (see Risks).
+- Sorting by anything but the URN, or a `total_pages` field (the client derives it from
+  `total_count` and `page_size`).
 
 ## Decisions
 
@@ -38,34 +39,41 @@ Requirements are in `specs/resource-api/spec.md` and `specs/resources/spec.md`.
 New file `internal/authz/domain/resource_page.go`:
 
 ```go
-const maxResourcePageSize = 1000
+const (
+    firstPageNumber     = 1
+    maxPageNumber       = 1_000_000
+    minResourcePageSize = 1
+    maxResourcePageSize = 1000
+)
 
-var ErrInvalidPageSize = errors.New("invalid page size")
+var (
+    ErrInvalidPageNumber = errors.New("invalid page number")
+    ErrInvalidPageSize   = errors.New("invalid page size")
+)
 
-// ResourcePageRequest asks for at most size resources in URN order, after the URN after (the
-// zero ResourceURN means from the first resource).
-type ResourcePageRequest struct { after ResourceURN; size int }
-func NewResourcePageRequest(size int, after ResourceURN) (ResourcePageRequest, error)
+// ResourcePageRequest asks for page number of at most size resources in URN order.
+type ResourcePageRequest struct { number, size int }
+func NewResourcePageRequest(number, size int) (ResourcePageRequest, error)
+func (r ResourcePageRequest) Number() int
 func (r ResourcePageRequest) Size() int
-func (r ResourcePageRequest) After() (ResourceURN, bool) // false for the first page
+func (r ResourcePageRequest) Offset() int64 // (number-1) × size, the resources before the page
 
-// ResourcePage is one page of resources in URN order.
-type ResourcePage struct { resources []*Resource; hasMore bool }
-func NewResourcePage(resources []*Resource, hasMore bool) (ResourcePage, error) // rejects nil entries
+// ResourcePage is one page of resources in URN order, with the number of resources stored.
+type ResourcePage struct { resources []*Resource; totalCount int64 }
+func NewResourcePage(resources []*Resource, totalCount int64) (ResourcePage, error)
 func (p ResourcePage) Resources() []*Resource // a copy
-func (p ResourcePage) HasMore() bool
+func (p ResourcePage) TotalCount() int64
 ```
 
-- The size range (1–1000) is a rule of listing resources, so it lives in the domain with the other
-  invariants; `NewResourcePageRequest` rejects other sizes with an error wrapping
-  `ErrInvalidPageSize`. A new sentinel rather than reusing `ErrInvalidResourceURN`, so the handler
-  can tell "invalid limit" from "invalid resource URN".
-- The zero `ResourceURN` stands for "no starting point": a valid URN is never zero, so it cannot be
-  confused with a real one, and the request stays a comparable value object with no pointer.
-  Alternative: two constructors (`FirstResourcePage`, `ResourcePageAfter`); rejected as more API
-  for the same information.
-- `ResourcePage` says whether more resources follow, not how many: a count would cost a second
-  query on every page and no requirement needs it.
+- The page number and size ranges are rules of listing resources, so they live in the domain;
+  `NewResourcePageRequest` checks the number first, then the size, and wraps
+  `ErrInvalidPageNumber` or `ErrInvalidPageSize`. New sentinels rather than reusing
+  `ErrInvalidResourceURN`, so the handler can tell the three `400`s apart.
+- `maxPageNumber` bounds the offset to below 10⁹ rows (`1 000 000 × 1000`), so `Offset()` can never
+  overflow and PostgreSQL is never asked to skip an absurd number of rows. No table near that size
+  is expected; the bound can be raised later without breaking clients.
+- `Offset()` is computed in the domain so the adapter does no arithmetic on request values.
+- `NewResourcePage` rejects a nil entry, a negative total, and more resources than the total.
 - `Resources()` returns a copy of the slice so a caller cannot change the page.
 - No domain function compares URNs: the order is applied by PostgreSQL (D3), and the domain never
   sorts. The "URN order" scenarios are covered by adapter tests.
@@ -81,38 +89,39 @@ List(ctx context.Context, request ResourcePageRequest) (ResourcePage, error)
 The interface and its PostgreSQL implementation change in the same commit, because the
 compile-time check `var _ domain.ResourceRepository = (*ResourceRepository)(nil)` fails otherwise.
 Errors other than a zero-value request are "other failure": wrapped, matching none of the
-sentinels (as `Get` does). A zero-value `ResourcePageRequest{}` (size 0, writable outside the
-package) is rejected before any query with an error wrapping `ErrInvalidPageSize`.
+sentinels (as `Get` does). A zero-value `ResourcePageRequest{}` (number and size 0, writable
+outside the package) is rejected before any query with an error wrapping `ErrInvalidPageNumber`.
 
-### D3. Keyset listing in PostgreSQL
+### D3. Offset listing and count in PostgreSQL
 
-Two constant queries in `internal/authz/infra/postgres/resource_repository.go`:
+Two constant queries in `internal/authz/infra/postgres/resource_repository.go`, run in one
+read-only `REPEATABLE READ` transaction (`pool.BeginTx` with `pgx.TxOptions{IsoLevel:
+pgx.RepeatableRead, AccessMode: pgx.ReadOnly}`):
 
 ```sql
--- listFirstResourcesSQL
-SELECT urn_tenant, urn_type, urn_id FROM resources
-ORDER BY urn_tenant, urn_type, urn_id
-LIMIT $1
+-- countResourcesSQL
+SELECT count(*) FROM resources
 
--- listResourcesAfterSQL
+-- listResourcesSQL
 SELECT urn_tenant, urn_type, urn_id FROM resources
-WHERE (urn_tenant, urn_type, urn_id) > ($1, $2, $3)
 ORDER BY urn_tenant, urn_type, urn_id
-LIMIT $4
+LIMIT $1 OFFSET $2
 ```
 
-- `LIMIT` is `size + 1`: the extra row, when present, is dropped and sets `hasMore`. This avoids a
-  separate count or existence query.
-- Keyset (seek) pagination rather than `OFFSET`: each page is a range scan of
-  `resources_urn_key` starting at the cursor, so page 1000 costs what page 1 costs; and a resource
-  added or deleted before the cursor does not shift the next page, which gives the "changes between
-  pages" scenario. The starting URN need not be stored (it may have been deleted since).
-- The row comparison uses the columns' `COLLATE "C"` (a column's collation wins over a parameter's
-  default), so the order is byte order, which is the "URN order" of the spec: tenant, then type,
-  then id. Comparing whole canonical URN strings would give a different order (`:` sorts after `-`
-  and digits), so the parts are compared separately.
-- Two queries rather than one with a nullable starting point (`$1 IS NULL OR (…) > (…)`): an `OR`
-  can keep the planner from using the index range, and the two texts stay simple constants.
+- `LIMIT` is the page size and `OFFSET` the request's `Offset()`. A page past the end returns no
+  rows, with the real total.
+- One `REPEATABLE READ` transaction gives both queries the same snapshot, so the total always
+  matches the page ("counted at the same moment as the page"): without it, a resource added between
+  the two queries could make `total_count` disagree with the rows. Read-only, so it takes no locks
+  that block writers. Alternative: `count(*) OVER ()` in the page query; rejected because a page
+  past the end returns no row to carry the count.
+- `ORDER BY` on the three URN columns follows the unique index `resources_urn_key`, so PostgreSQL
+  reads the index in order and stops after `offset + limit` entries. The columns' `COLLATE "C"`
+  makes the order byte order, the "URN order" of the spec: tenant, then type, then id. Ordering
+  by the whole canonical URN string would differ (`:` sorts after `-` and digits).
+- Alternative considered: keyset (cursor) pagination, which keeps every page equally cheap and
+  stable under concurrent changes; rejected because the API is meant for a numbered data table,
+  which needs to jump to any page and show a total. See Risks.
 - Each row is rebuilt with `NewResourceURN` and `NewResource`; a row that fails is an "other
   failure" that does not wrap `ErrInvalidResourceURN`, as in `Get`.
 
@@ -181,20 +190,18 @@ func (h *ResourceHandler) Register(mux *http.ServeMux)
   {"error":"resource not found"}`; any other error → `500 {"error":"internal error"}`, logged
   with `ErrorContext` and the error.
 - List:
-  - `limit`: absent → `defaultPageSize = 100`; present → `strconv.Atoi`, and a parse error or an
-    `ErrInvalidPageSize` from `NewResourcePageRequest` → `400 {"error":"invalid limit"}`. The
-    maximum stays in the domain, so the handler does not repeat it.
-  - `cursor`: absent → zero URN; present → `decodeCursor`, failure → `400
-    {"error":"invalid cursor"}`. Other query parameters are ignored.
-  - Success → `200 {"resources":[…],"next_cursor":"…"}`; `next_cursor` (JSON tag with
-    `omitempty`) is set only when `page.HasMore()`, to the cursor of the page's last resource.
-    `resources` is a non-nil slice so an empty page encodes as `[]`, not `null`.
+  - `page`: absent → 1; `page_size`: absent → `defaultPageSize = 100`. A present value is parsed
+    with `strconv.Atoi`. `page` is parsed and checked first: a parse error, or an
+    `ErrInvalidPageNumber` from `NewResourcePageRequest`, → `400 {"error":"invalid page"}`; then
+    for `page_size`, a parse error or `ErrInvalidPageSize` → `400 {"error":"invalid page size"}`.
+    The ranges stay in the domain, so the handler does not repeat them. Other query parameters are
+    ignored. The parameter is `page_size`, in snake_case like the JSON fields.
+  - Success → `200 {"resources":[…],"page":n,"page_size":s,"total_count":t}`, echoing the page and
+    size used (defaults included) so a data table needs no client-side bookkeeping. `resources` is
+    a non-nil slice so an empty page encodes as `[]`, not `null`. A page past the end is a `200`
+    with no resources, not a `404`: the page exists as a position, it is just empty, and the client
+    learns the total it needs to correct its pager.
   - Any `queries.List` error → `500`, logged.
-- Cursor format: `base64.RawURLEncoding` of the canonical URN text (`urn:gac:t:ty:id`); decoding
-  base64-decodes then `domain.ParseResourceURN`s, so any value gac did not produce (bad base64,
-  empty, or not a URN) is rejected. Opaque to clients and URL-safe without escaping. Not signed or
-  encrypted: it only reveals a URN the client has already received. Alternative: the raw URN as
-  the cursor; rejected because it invites clients to build cursors, which would freeze the format.
 - Representation: `resourceBody{URN, Tenant, Type, ID string}` with JSON tags `urn`, `tenant`,
   `type`, `id`, filled from `URN().String()`, `Tenant()`, `Type()`, `ID()`.
 - No authentication middleware: the endpoints are open (spec "open to every caller"). Credentials
@@ -221,31 +228,31 @@ the other ones.
 Each scenario at the lowest level that can verify it, named after it:
 
 - **Domain unit tests** (`resource_page_test.go`): "Page size out of range is rejected" (0, 1001;
-  1 and 1000 accepted), the zero-URN-means-first behaviour, `NewResourcePage` rejecting a nil
-  entry, and `Resources()` returning a copy.
+  1 and 1000 accepted), "Page number out of range is rejected" (0, 1000001; 1 and 1000000
+  accepted), the number checked before the size, `Offset()` (page 1 → 0, page 3 of size 50 →
+  100, page 1000000 of size 1000 without overflow), `NewResourcePage` rejecting a nil entry, a
+  negative total and more resources than the total, and `Resources()` returning a copy.
 - **Adapter tests** (`resource_repository_db_test.go`): "Parts are compared in turn", "A shorter
-  part comes before a longer one it starts", "First page", "Page after a resource URN", "Page after
-  a URN that is not stored", "Listing an empty store", "Database failure while listing" (closed
-  pool). The zero-request guard is a unit test in `resource_repository_test.go` with the unused
-  pool.
+  part comes before a longer one it starts", "First page", "Later page", "Page after the last
+  one", "Listing an empty store", "Database failure while listing" (closed pool). The zero-request
+  guard is a unit test in `resource_repository_test.go` with the unused pool.
 - **Application unit tests** (`internal/authz/app`): nil repository rejected; `Get` and `List`
   return what a fake repository returns, errors included (`errors.Is` on the sentinels).
 - **HTTP unit tests** (`internal/authz/http`, `httptest` and a fake `resourceQueries`):
   "Resource fields", "Stored resource is returned", "Unknown resource is not found", the three
   invalid-part scenarios, "Empty store lists no resources", "Unknown query parameters are
-  ignored", "Default page size" (fake asserts size 100 and returns `hasMore`), "Requested page
-  size", "Maximum page size is accepted", "Out-of-range or malformed limit is rejected",
-  "Malformed cursor is rejected", "Request without credentials succeeds", "POST to a resource
-  endpoint is rejected", the four "… is not found" scenarios of "Unknown API paths answer a JSON
-  error", "Database failure is reported as an internal error" (fake returns an
-  error; the test reads a `slog` handler writing to a buffer). Plus a cursor round trip: the
-  `next_cursor` of one response, sent back, reaches the fake as `After()` equal to the last URN.
+  ignored", "Default page and page size" (fake asserts number 1 and size 100), "Page after the last
+  one is empty", "Limits are accepted", "Out-of-range or malformed page size is rejected",
+  "Out-of-range or malformed page is rejected", "Invalid page is reported first", "Request without
+  credentials succeeds", "POST to a resource endpoint is rejected", the four "… is not found"
+  scenarios of "Unknown API paths answer a JSON error", "Database failure is reported as an
+  internal error" (fake returns an error; the test reads a `slog` handler writing to a buffer).
+  Plus: `page` and `page_size` from the query reach the fake unchanged.
 - **Service tests** (`service-tests/resources_test.go`), for what needs the real stack:
-  "Resources are listed in URN order", "Path parts are case-sensitive", "Exact last page has no
-  cursor", "Walking every page lists every resource once", "Changes between pages do not repeat or
-  skip resources", "Path with a missing segment is not found" (the catch-all is wired), and "Database failure is reported as an internal error" (database dropped, as
-  in the health tests; the container log holds an error line), plus one get-by-URN happy path to
-  prove the wiring.
+  "Resources are listed in URN order", "Path parts are case-sensitive", "Walking every page lists
+  every resource once", "Path with a missing segment is not found" (the catch-all is wired), and
+  "Database failure is reported as an internal error" (database dropped, as in the health tests;
+  the container log holds an error line), plus one get-by-URN happy path to prove the wiring.
   - No endpoint creates or deletes resources, so these tests write rows with SQL in the test's
     database after gac has migrated it (`AGENTS.md`: read or write the database directly only when
     no business endpoint exists). The harness gains `execSQL(t, db, sql, args...)` with bound
@@ -257,10 +264,18 @@ Each scenario at the lowest level that can verify it, named after it:
 - [Open endpoints let anyone enumerate every resource] → Accepted for now, as requested; the
   application service (D4) is the single place to add authorization. URNs hold no secrets beyond
   their names.
-- [A large `limit` × many concurrent callers] → Capped at 1000 rows per page; each page is one
-  index range scan.
-- [Cursor is not tamper-proof] → A forged cursor can only name another starting URN, which gives a
-  valid page of data the caller could list anyway.
+- [Pages shift when resources change between requests: a resource added before the current page
+  pushes one resource onto the next page, so the client sees it twice; a resource deleted before
+  it pulls one back, so the client never sees it] → Accepted: a data table re-reads the page it
+  shows, and `total_count` updates the pager. Clients that must visit every resource exactly once
+  (exports, syncs) need keyset pagination, which can be added later as a separate parameter
+  without breaking this one.
+- [`OFFSET` reads and discards every row before the page, and `count(*)` reads the whole index, on
+  every request: cost grows with the table and with the page number] → Fine at the expected sizes
+  (both are index-only scans of a narrow index). If it becomes a problem: an estimated count
+  (`pg_class.reltuples`) for large tables, or keyset pagination for deep pages.
+- [A large `page_size` × many concurrent callers] → Capped at 1000 rows per page and the offset
+  below 10⁹ (D1).
 - [The `/api/v1/` catch-all can be registered only once] → Owned by `ResourceHandler` for now; moved
   out when a second bounded context exposes API endpoints (D5). A double registration panics at
   startup, so the service tests catch it.
