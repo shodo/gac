@@ -7,8 +7,11 @@
 const LONG_TOKEN = /[A-Za-z0-9_-]{20,}/g;
 const MIN_FENCE = 3;
 
-export function redact(text) {
-  return text.replace(LONG_TOKEN, '[redacted]');
+// `keep` lists known, non-secret words that are long enough to look like a token, such as the
+// change name (add-resource-read-api): a run equal to one of them is left as it is. The key
+// itself is checked separately (containsKey), so keeping these words cannot let it through.
+export function redact(text, keep = []) {
+  return text.replace(LONG_TOKEN, (run) => (keep.includes(run) ? run : '[redacted]'));
 }
 
 // Whether text contains the key raw, base64-encoded, or with everything but letters and digits

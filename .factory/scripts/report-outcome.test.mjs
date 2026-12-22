@@ -147,3 +147,13 @@ test('parseStats reads valid stats and turns anything else into empty stats', ()
 test('logSafe keeps an error message on one line without workflow command markers', () => {
   assert.equal(logSafe('a\n::add-mask::x\r\nb'), 'a : :add-mask: :x b');
 });
+
+test('the comment keeps the change name and redacts other long tokens', () => {
+  // Why: run 51075081822 showed its branch as change/[redacted].
+  // Setup
+  const report = 'STATUS: DONE\nbranch change/add-resource-read-api, id 0123456789abcdefghijklmn';
+  // SUT
+  const out = redact(report, ['add-resource-read-api']);
+  // Assert
+  assert.equal(out, 'STATUS: DONE\nbranch change/add-resource-read-api, id [redacted]');
+});
