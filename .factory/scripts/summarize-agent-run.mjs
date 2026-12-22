@@ -75,9 +75,10 @@ export function summarize(events) {
   };
 }
 
-// Agent text made safe to show: left out if it contains the key, otherwise redacted.
-export function safeText(text, key) {
-  return containsKey(text, key) ? LEFT_OUT : redact(text);
+// Agent text made safe to show: left out if it contains the key, otherwise redacted, except the
+// words in `keep` (the change name).
+export function safeText(text, key, keep = []) {
+  return containsKey(text, key) ? LEFT_OUT : redact(text, keep);
 }
 
 // The job summary, in markdown. Everything that could come from the agent or the provider is
@@ -100,7 +101,7 @@ export function renderSummary({ change, model, summary, key }) {
     output: summary.tokens.output,
     cost_usd: summary.costUsd,
   };
-  const text = cut(safeText(summary.allText, key), SUMMARY_TEXT_LINES, SUMMARY_TEXT_CHARS);
+  const text = cut(safeText(summary.allText, key, [change]), SUMMARY_TEXT_LINES, SUMMARY_TEXT_CHARS);
   return [
     `## Implementer: ${change}`,
     '',
@@ -120,9 +121,9 @@ export function renderSummary({ change, model, summary, key }) {
 }
 
 // The files for the report job.
-export function reportFiles({ summary, key }) {
+export function reportFiles({ summary, key, change = '' }) {
   return {
-    'final-report.txt': safeText(summary.lastText, key),
+    'final-report.txt': safeText(summary.lastText, key, [change]),
     'stats.json': `${JSON.stringify({ steps: summary.steps, cost_usd: summary.costUsd })}\n`,
   };
 }
@@ -143,7 +144,7 @@ function main() {
     appendFileSync(env.GITHUB_STEP_SUMMARY, renderSummary({ change: env.CHANGE ?? '', model: env.MODEL ?? '', summary, key }));
   }
   mkdirSync(reportDir, { recursive: true });
-  for (const [name, content] of Object.entries(reportFiles({ summary, key }))) {
+  for (const [name, content] of Object.entries(reportFiles({ summary, key, change: env.CHANGE ?? '' }))) {
     writeFileSync(join(reportDir, name), content);
   }
   if (containsKey(summary.allText, key)) {

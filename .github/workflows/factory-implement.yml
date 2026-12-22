@@ -327,7 +327,7 @@ jobs:
           SECRET: ${{ secrets.OPENCODE_API_KEY }}
         run: node "$RUNNER_TEMP/factory/.factory/scripts/check-secret.mjs" "$BASE" refs/factory/work
 
-      # The factory-implementer App (FACTORY_IMPLEMENTER_APP_ID, FACTORY_IMPLEMENTER_PRIVATE_KEY).
+      # The factory-implementer App (FACTORY_IMPLEMENTER_CLIENT_ID, FACTORY_IMPLEMENTER_PRIVATE_KEY).
       # Its pushes start the CI like a person's, and show as the App's bot. The token is limited
       # to this repository and to contents: write, and the action revokes it when the job ends.
       - name: Create the factory-implementer token
@@ -335,7 +335,7 @@ jobs:
         if: env.NOTHING != '1'
         uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ vars.FACTORY_IMPLEMENTER_APP_ID }}
+          client-id: ${{ vars.FACTORY_IMPLEMENTER_CLIENT_ID }}
           private-key: ${{ secrets.FACTORY_IMPLEMENTER_PRIVATE_KEY }}
           permission-contents: write
 
@@ -393,7 +393,7 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ vars.FACTORY_IMPLEMENTER_APP_ID }}
+          client-id: ${{ vars.FACTORY_IMPLEMENTER_CLIENT_ID }}
           private-key: ${{ secrets.FACTORY_IMPLEMENTER_PRIVATE_KEY }}
           permission-pull-requests: write
 

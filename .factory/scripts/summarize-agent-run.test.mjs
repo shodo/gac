@@ -104,3 +104,23 @@ test('error messages are shown only when the agent never made a step', () => {
   assert.ok(later.includes('APIError (status 500)'));
   assert.ok(!later.includes('quoting the agent'));
 });
+
+test('the change name is not redacted, even when it is 20 characters or longer', () => {
+  // Why: run 51075081822 reported its branch as change/[redacted] (add-resource-read-api).
+  // Setup
+  const change = 'add-resource-read-api';
+  const s = summarize([text(`STATUS: DONE\nCommitted on change/${change}, token 0123456789abcdefghijklmn`)]);
+  // SUT
+  const files = reportFiles({ summary: s, key: KEY, change });
+  // Assert
+  assert.equal(files['final-report.txt'], `STATUS: DONE\nCommitted on change/${change}, token [redacted]`);
+});
+
+test('a kept change name does not let the key through', () => {
+  // Setup
+  const s = summarize([text(`change add-resource-read-api ${KEY}`)]);
+  // SUT
+  const files = reportFiles({ summary: s, key: KEY, change: 'add-resource-read-api' });
+  // Assert
+  assert.equal(files['final-report.txt'], '[report left out: it contained the API key]');
+});

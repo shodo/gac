@@ -122,7 +122,7 @@ export function renderComment({ outcome, change, model, runUrl, runId, pushResul
       '',
       '<details open><summary>Implementer\'s final report (agent output, long tokens redacted)</summary>',
       '',
-      fence(cut(redact(report.trim()))),
+      fence(cut(redact(report.trim(), [change]))),
       '',
       '</details>',
     );
