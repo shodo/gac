@@ -35,12 +35,18 @@ Requirements are in `specs/resource-api/spec.md`; motivation in `proposal.md`.
 
 ## Decisions
 
-### D1. A "conflict" error kind
+### D1. An "already exists" error kind
 
-`internal/authz/app/errors.go` gains `KindConflict` (after `KindNotFound`), and `NewError` accepts
-it. The handler maps it to `409`. A kind, not a sentinel, for the reason D4 of the read API gave:
-one status mapping per kind, and the public message travels with the error. `KindConflict` is
-generic on purpose: future aggregates (roles, policies) will have the same "already exists" case.
+`internal/authz/app/errors.go` gains `KindAlreadyExists` (after `KindNotFound`), and `NewError`
+accepts it. The handler maps it to `409`. A kind, not a sentinel, for the reason D4 of the read API
+gave: one status mapping per kind, and the public message travels with the error.
+
+- Named in the domain's language, like `KindNotFound` and `domain.ErrResourceAlreadyExists`, not
+  after the HTTP status: `409 Conflict` is how HTTP expresses it, and `app` does not depend on
+  HTTP. Future aggregates (roles, policies) reuse it for their own "already exists" case.
+- Alternative: a generic `KindAlreadyExists` that would also cover future refusals such as deleting a
+  resource still referenced; rejected because such a case reads better as its own kind (for
+  example `KindInUse`), even if it maps to the same `409`.
 
 The new public message `resourceAlreadyExistsMessage = "resource already exists"` joins the two
 existing constants. They move from `get_resource.go` to `errors.go`, since three use cases now
@@ -65,7 +71,7 @@ func (uc *AddResource) Execute(ctx context.Context, command AddResourceCommand) 
   not called. An empty part (a field missing or `null` in the JSON) fails here, so "missing" needs
   no rule of its own.
 - `domain.NewResource(urn)`, then `repository.Add`:
-  `domain.ErrResourceAlreadyExists` → `*Error` `KindConflict` `resource already exists`; any other
+  `domain.ErrResourceAlreadyExists` → `*Error` `KindAlreadyExists` `resource already exists`; any other
   error → `fmt.Errorf("adding resource %s: %w", urn, err)`.
 - Returns the resource it built, which the handler represents. Not re-read from the store: the
   stored row is exactly the URN given (`Add` writes the three parts unchanged), and a second query
@@ -171,7 +177,7 @@ func NewResourceHandler(getter resourceGetter, lister resourceLister, adder reso
   `listPathMethods = "GET, HEAD, POST"` and `resourcePathMethods = "GET, HEAD, DELETE"`, replacing
   `allowedMethods`. `methodNotAllowed(allow string) http.HandlerFunc` returns the fallback for one
   value. `ServeMux` still prefers the patterns with a method, so only other methods fall back.
-- `writeError` gains `KindConflict` → `409`. Everything else is unchanged: `400`/`404`/`409` not
+- `writeError` gains `KindAlreadyExists` → `409`. Everything else is unchanged: `400`/`404`/`409` not
   logged, anything else logged and answered `500 {"error":"internal error"}`.
 - The `/api/v1/` catch-all is unchanged; `POST /api/v1/resources/` (trailing slash) and
   `DELETE /api/v1/resources/acme/document` (missing segment) still reach it.
@@ -192,19 +198,19 @@ Each scenario at the lowest level that can verify it, named after it:
     rejected", "Missing or null part is rejected" (empty tenant, type, id) and "Created part longer
     than 64 characters is rejected" → `KindInvalidInput` `invalid resource URN`, repository not
     called, message does not contain the value; "Stored URN is a conflict" (fake returns a wrapped
-    `ErrResourceAlreadyExists`) → `KindConflict` `resource already exists`; another error → not an
+    `ErrResourceAlreadyExists`) → `KindAlreadyExists` `resource already exists`; another error → not an
     `*Error`, `errors.Is` the cause, text names the URN; success passes the URN built from the
     command to `Add` and returns a resource with it.
   - `delete_resource_test.go`: nil repository rejected; "Forbidden character in a deleted part is
     rejected" (`my_doc` and the decoded `my:doc`) → `KindInvalidInput`, repository not called,
     message does not contain the value; "Deleting an unknown resource is not found" →
     `KindNotFound`; another error → not an `*Error`, wrapped, names the URN; success passes the URN.
-  - `errors_test.go`: `NewError` accepts `KindConflict`.
+  - `errors_test.go`: `NewError` accepts `KindAlreadyExists`.
 - **HTTP unit tests** (`httptest`, fakes for the four use cases): "Resource is created" (command
   fields reach the fake; status, `Location`, `Content-Type`, exact body); "Missing or null part is
   rejected" at the translation level (a missing and a `null` field reach the fake as `""`);
   "Malformed body is rejected" (one subtest per body of the scenario, plus `null`; adder not
-  called); "Oversized body is rejected" and "Body at the limit is accepted"; `KindConflict` →
+  called); "Oversized body is rejected" and "Body at the limit is accepted"; `KindAlreadyExists` →
   `409` with the message, not logged; "Resource is deleted" at the translation level (path values
   reach the fake; `204`, empty body); "Deleting an unknown resource is not found" mapping; "Other
   method on the list path is rejected" and "Other method on a resource path is rejected" (each

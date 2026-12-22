@@ -7,9 +7,9 @@ when `make check` passes.
 
 ## 1. Use cases
 
-- [ ] 1.1 Add `KindConflict` to `internal/authz/app/errors.go`, accept it in `NewError`, and move
+- [ ] 1.1 Add `KindAlreadyExists` to `internal/authz/app/errors.go`, accept it in `NewError`, and move
   the public message constants there with the new `resourceAlreadyExistsMessage` (design D1);
-  verify with a unit test in `errors_test.go` that `NewError` accepts `KindConflict`; `make check`
+  verify with a unit test in `errors_test.go` that `NewError` accepts `KindAlreadyExists`; `make check`
   passes
 - [ ] 1.2 Add `internal/authz/app/add_resource.go` with `AddResourceCommand`, `AddResource`,
   `NewAddResource` and `Execute` (design D2); verify with unit tests in `add_resource_test.go`
@@ -17,7 +17,7 @@ when `make check` passes.
   "Forbidden character in a created part is rejected", "Missing or null part is rejected" and
   "Created part longer than 64 characters is rejected" (`KindInvalidInput`, `invalid resource
   URN`, repository not called, message without the received value); "Stored URN is a conflict"
-  (`KindConflict`, `resource already exists`, message without the received value); another
+  (`KindAlreadyExists`, `resource already exists`, message without the received value); another
   repository error is not an `*Error`, still `errors.Is` the cause and names the URN; success
   passes the URN to `Add` and returns a resource with it; `make check` passes
 - [ ] 1.3 Add `internal/authz/app/delete_resource.go` with `DeleteResourceCommand`,
@@ -33,13 +33,13 @@ when `make check` passes.
 
 - [ ] 2.1 Change `NewResourceHandler` to take the `resourceAdder` and `resourceDeleter` interfaces
   (design D6) and wire `AddResource` and `DeleteResource` in `cmd/gac` (design D7); add the
-  `POST /api/v1/resources` route with the body decoding of design D4, `KindConflict` → `409` in
+  `POST /api/v1/resources` route with the body decoding of design D4, `KindAlreadyExists` → `409` in
   `writeError`, and `listPathMethods = "GET, HEAD, POST"` for the list path's `405` fallback
   (design D6; the resource path keeps `GET, HEAD` until task 3.1); verify with `httptest` unit
   tests: "Resource is created", "Missing or null part is rejected" (translation: missing and
   `null` fields reach the fake as `""`), "Malformed body is rejected" (one subtest per body, plus
   `null`; adder not called), "Oversized body is rejected", "Body at the limit is accepted", a
-  `KindConflict` error → `409 {"error":"resource already exists"}` not logged, "Other method on the
+  `KindAlreadyExists` error → `409 {"error":"resource already exists"}` not logged, "Other method on the
   list path is rejected" (`PUT` and `DELETE`, `Allow: GET, HEAD, POST`), `GET` and `HEAD` on the
   list path still reach the lister, and "Database failure is reported as an internal error" for
   the adder; `make check` passes

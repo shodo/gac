@@ -24,8 +24,8 @@ and the read API already set the representation and error format the write endpo
   path.
 - The new endpoints are open to every caller, like the read endpoints, and report unexpected
   failures as `500 {"error":"internal error"}` without exposing the cause.
-- Add the use cases `AddResource` and `DeleteResource` in `internal/authz/app`, a "conflict"
-  error kind, the two routes in the resource handler, and wire them in `cmd/gac`.
+- Add the use cases `AddResource` and `DeleteResource` in `internal/authz/app`, an "already
+  exists" error kind, the two routes in the resource handler, and wire them in `cmd/gac`.
 
 Not in this change: replacing or renaming a resource (`PUT`, `PATCH`); creating or deleting many
 resources in one request; resource attributes; authentication and authorization of callers;
@@ -49,7 +49,7 @@ URN are already specified there.
 
 ## Impact
 
-- New code: `internal/authz/app` (`AddResource`, `DeleteResource`, `KindConflict`),
+- New code: `internal/authz/app` (`AddResource`, `DeleteResource`, `KindAlreadyExists`),
   `internal/authz/http` (create and delete routes, body decoding, per-path `Allow` values), their
   unit tests, service tests in `service-tests/`.
 - `cmd/gac`: builds the two new use cases and passes them to the resource handler.
