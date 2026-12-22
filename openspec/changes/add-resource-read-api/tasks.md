@@ -7,7 +7,7 @@ sections used by the existing adapter tests.
 
 ## 1. Resource page types
 
-- [ ] 1.1 Add `internal/authz/domain/resource_page.go` with `ResourcePageRequest`,
+- [x] 1.1 Add `internal/authz/domain/resource_page.go` with `ResourcePageRequest`,
   `NewResourcePageRequest`, `ResourcePage`, `NewResourcePage`, `ErrInvalidPageNumber` and
   `ErrInvalidPageSize` (design D1); verify with unit tests in `resource_page_test.go` for "Page
   size out of range is rejected" (0 and 1001 rejected wrapping `ErrInvalidPageSize`; 1 and 1000
