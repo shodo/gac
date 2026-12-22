@@ -31,12 +31,17 @@ sections used by the existing adapter tests.
   an empty store" and "Database failure while listing" (closed pool; the error matches none of the
   three resource sentinels); `make service-test` and `make check` pass
 
-## 3. Application service
+## 3. Use cases
 
-- [ ] 3.1 Add `internal/authz/app/resource_queries.go` with `ResourceQueries`,
-  `NewResourceQueries`, `Get` and `List` (design D4); verify with unit tests using a fake
-  `domain.ResourceRepository`: a nil repository is rejected, `Get` and `List` return the fake's
-  resource or page, and the fake's `ErrResourceNotFound` and other errors reach the caller
+- [ ] 3.1 Add `internal/authz/app/get_resource.go` with `GetResource`, `NewGetResource` and
+  `Execute` (design D4); verify with unit tests in `get_resource_test.go` using a fake
+  `domain.ResourceRepository`: a nil repository is rejected, `Execute` passes the URN to the
+  repository unchanged and returns its resource, and the fake's `ErrResourceNotFound` and other
+  errors reach the caller (`errors.Is`); `make check` passes
+- [ ] 3.2 Add `internal/authz/app/list_resources.go` with `ListResources`, `NewListResources` and
+  `Execute` (design D4); verify with unit tests in `list_resources_test.go` using a fake
+  `domain.ResourceRepository`: a nil repository is rejected, `Execute` passes the page request to
+  the repository unchanged and returns its page, and the fake's errors reach the caller
   (`errors.Is`); `go list -deps ./internal/authz/app` shows no `infra`, `net/http` or
   `database/sql` package; `make check` passes
 
@@ -44,7 +49,8 @@ sections used by the existing adapter tests.
 
 - [ ] 4.1 Add `internal/authz/http/resource_handler.go` with `ResourceHandler`,
   `NewResourceHandler`, `Register`, the get route, the resource representation and `writeJSON`
-  (design D5, D6); verify with `httptest` unit tests and a fake `resourceQueries` for "Resource
+  (design D5, D6); verify with `httptest` unit tests, a fake `resourceGetter` and a fake `resourceLister`,
+  for "Resource
   fields", "Stored resource is returned", "Unknown resource is not found", "Forbidden character in
   a part is rejected", "Encoded separator in a part is rejected", "Part longer than 64 characters
   is rejected" and "POST to a resource endpoint is rejected" (`DELETE` on the get route: `405`,
@@ -58,10 +64,10 @@ sections used by the existing adapter tests.
   accepted", "Out-of-range or malformed page size is rejected" and "Out-of-range or malformed page
   is rejected" (one subtest per value of each scenario), "Invalid page is reported first", "POST to
   a resource endpoint is rejected" (`POST` on the list route), and that `page` and `page_size`
-  from the query reach the fake unchanged; `make check` passes
+  from the query reach the fake lister unchanged; `make check` passes
 - [ ] 4.3 Map unexpected errors to `500 {"error":"internal error"}` and log them on both routes
   (design D5); verify with unit tests for "Database failure is reported as an internal error"
-  (fake returns an error; the body does not contain the error text; a `slog` handler writing to
+  (each fake returns an error; the body does not contain the error text; a `slog` handler writing to
   a buffer records an error-level entry) and "Request without credentials succeeds" (both routes,
   no `Authorization` header, `200`); `make check` passes
 - [ ] 4.4 Add the `/api/v1/` catch-all answering `404 {"error":"not found"}` (design D5); verify
@@ -72,8 +78,8 @@ sections used by the existing adapter tests.
 
 ## 5. Wiring, service tests and documentation
 
-- [ ] 5.1 Wire repository, `ResourceQueries` and `ResourceHandler` in `cmd/gac` (design D7) and
-  update the package comment of `cmd/gac/main.go` if it lists the endpoints; `make check` passes
+- [ ] 5.1 Wire the repository, `GetResource`, `ListResources` and `ResourceHandler` in `cmd/gac`
+  (design D7) and update the package comment of `cmd/gac/main.go` if it lists the endpoints; `make check` passes
 - [ ] 5.2 Extend `service-tests/harness_test.go` with `execSQL` taking bound arguments,
   `insertResource(t, db, tenant, type, id)` and `do(t, method, path)` returning status, headers
   and body (design D8); existing service tests still pass under `make service-test`
