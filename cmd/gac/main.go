@@ -19,6 +19,9 @@ import (
 	"syscall"
 	"time"
 
+	authzapp "github.com/shodo/gac/internal/authz/app"
+	authzhttp "github.com/shodo/gac/internal/authz/http"
+	authzpostgres "github.com/shodo/gac/internal/authz/infra/postgres"
 	"github.com/shodo/gac/internal/health/app"
 	healthhttp "github.com/shodo/gac/internal/health/http"
 	"github.com/shodo/gac/internal/platform/config"
@@ -69,8 +72,21 @@ func serve(ctx context.Context, lookupEnv func(string) (string, bool), logger *s
 	if err != nil {
 		return err
 	}
+	resourceRepository, err := authzpostgres.NewResourceRepository(pool)
+	if err != nil {
+		return err
+	}
+	getResource, err := authzapp.NewGetResource(resourceRepository)
+	if err != nil {
+		return err
+	}
+	listResources, err := authzapp.NewListResources(resourceRepository)
+	if err != nil {
+		return err
+	}
 	mux := http.NewServeMux()
 	healthhttp.NewHandler(readiness, logger).Register(mux)
+	authzhttp.NewResourceHandler(getResource, listResources, logger).Register(mux)
 
 	listener, err := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(cfg.HTTPPort())))
 	if err != nil {
