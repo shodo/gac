@@ -1,0 +1,53 @@
+# Proposal
+
+## Why
+
+gac can store resources but nobody outside the process can see them: the repository is not wired
+into `cmd/gac` and there is no endpoint. Applications that rely on gac need to read which
+resources it knows, one at a time and as a whole. Read-only endpoints come first because they are
+safe to open before authentication exists and they give the later write endpoints a response
+format to share.
+
+## What Changes
+
+- Add `GET /api/v1/resources/{tenant}/{type}/{id}`: returns the resource with that URN, `404` when
+  none is stored, `400` when a part is not a valid URN part.
+- Add `GET /api/v1/resources`: lists every stored resource in URN order, one page at a time, with
+  cursor pagination (`limit` and `cursor` query parameters, `next_cursor` in the response). No
+  filters.
+- Both endpoints accept only `GET` and `HEAD`, answer JSON, and report failures with a JSON error
+  body that never exposes internal details (`500` for anything unexpected, such as an unreachable
+  database).
+- Both endpoints are open to every caller: no authentication or authorization yet.
+- Extend the resource repository port with a paged listing in URN order, and implement it in the
+  PostgreSQL adapter.
+- Add an application service in `internal/authz/app` for getting and listing resources, an HTTP
+  handler in `internal/authz/http`, and wire repository, service and handler in `cmd/gac`.
+
+Not in this change: adding, replacing or deleting resources over HTTP; filters or search;
+authentication and authorization of callers; a total count of resources; resource attributes.
+
+## Capabilities
+
+### New Capabilities
+
+- `resource-api`: the public HTTP API on resources: getting one resource by its URN parts and
+  listing resources page by page, the JSON representation of a resource, error responses and
+  accepted methods.
+
+### Modified Capabilities
+
+- `resources`: adds listing stored resources in URN order, a page at a time, starting after a
+  given resource URN.
+
+## Impact
+
+- New code: `internal/authz/app` (get and list use cases), `internal/authz/http` (handler and its
+  unit tests), the page types and `List` method in `internal/authz/domain`, `List` in
+  `internal/authz/infra/postgres` with its adapter tests, service tests in `service-tests/`.
+- `cmd/gac`: builds the resource repository, the application service and the handler on the
+  existing pool and mux.
+- Public API: two new endpoints under `/api/v1/resources`. Existing health endpoints unchanged.
+- Database: no migration. Listing uses the existing unique index on
+  `(urn_tenant, urn_type, urn_id)`, whose columns already use `COLLATE "C"`.
+- No new dependency, no configuration change.
