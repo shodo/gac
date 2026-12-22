@@ -75,6 +75,104 @@ export function summarize(events) {
   };
 }
 
+// Where the agent's time went, from the events' times (milliseconds):
+//   - total: from the first event (or tool start) to the last;
+//   - tools: the time tools were running, overlaps counted once (tools can run side by side);
+//   - model: the rest, which is mostly the model generating its next step.
+// Per tool and per command: how many calls and how long they took in all. A bash command is
+// grouped by its first two words (`make check`, `go test`), so that repeated verifications add
+// up. Events without times are left out of the sums.
+const COMMAND_WORDS = 2;
+const MAX_COMMANDS = 10;
+
+function toolTime(event) {
+  const time = event.part?.state?.time ?? {};
+  const start = num(time.start);
+  const end = num(time.end);
+  return start > 0 && end >= start ? { start, end } : null;
+}
+
+// The total length of the intervals, overlaps counted once.
+export function unionLength(intervals) {
+  let total = 0;
+  let current = null;
+  for (const { start, end } of [...intervals].sort((a, b) => a.start - b.start)) {
+    if (current && start <= current.end) {
+      current.end = Math.max(current.end, end);
+    } else {
+      if (current) total += current.end - current.start;
+      current = { start, end };
+    }
+  }
+  return current ? total + current.end - current.start : total;
+}
+
+function commandKey(event) {
+  const command = event.part?.state?.input?.command;
+  if (typeof command !== 'string') return null;
+  return command.trim().split(/\s+/).slice(0, COMMAND_WORDS).join(' ');
+}
+
+function addTo(map, key, ms) {
+  const entry = map.get(key) ?? { calls: 0, ms: 0 };
+  entry.calls += 1;
+  entry.ms += ms;
+  map.set(key, entry);
+}
+
+const byTimeDesc = (map) => [...map.entries()]
+  .map(([name, { calls, ms }]) => ({ name, calls, ms }))
+  .sort((a, b) => b.ms - a.ms || a.name.localeCompare(b.name));
+
+export function summarizeTimes(events) {
+  const intervals = [];
+  const byTool = new Map();
+  const byCommand = new Map();
+  for (const event of events.filter((e) => e.type === 'tool_use')) {
+    const time = toolTime(event);
+    if (!time) continue;
+    const ms = time.end - time.start;
+    intervals.push(time);
+    addTo(byTool, String(event.part?.tool ?? 'unknown'), ms);
+    const key = commandKey(event);
+    if (key) addTo(byCommand, key, ms);
+  }
+  // A tool event is stamped when the tool ends: its start counts too.
+  const stamps = [
+    ...events.map((e) => num(e.timestamp)).filter((t) => t > 0),
+    ...intervals.map((i) => i.start),
+  ];
+  const totalMs = stamps.length > 0 ? Math.max(...stamps) - Math.min(...stamps) : 0;
+  const toolsMs = Math.min(unionLength(intervals), totalMs);
+  return {
+    totalMs,
+    toolsMs,
+    modelMs: totalMs - toolsMs,
+    byTool: byTimeDesc(byTool),
+    byCommand: byTimeDesc(byCommand).slice(0, MAX_COMMANDS),
+  };
+}
+
+const seconds = (ms) => `${Math.round(ms / 1000)}s`;
+const share = (ms, totalMs) => (totalMs > 0 ? `${Math.round((100 * ms) / totalMs)}%` : '-');
+
+// The time section of the job summary. Command words are agent text: redacted, and shown only in
+// a code block by the caller.
+export function renderTimes(times, key, keep = []) {
+  const rows = (entries) => entries
+    .map(({ name, calls, ms }) => `${seconds(ms).padStart(6)} ${String(calls).padStart(4)}x  ${safeText(name, key, keep).slice(0, 60)}`)
+    .join('\n');
+  return [
+    `total ${seconds(times.totalMs)}: model ${seconds(times.modelMs)} (${share(times.modelMs, times.totalMs)}), tools ${seconds(times.toolsMs)} (${share(times.toolsMs, times.totalMs)})`,
+    '',
+    'by tool:',
+    rows(times.byTool) || '(none)',
+    '',
+    'bash commands, by first two words:',
+    rows(times.byCommand) || '(none)',
+  ].join('\n');
+}
+
 // Agent text made safe to show: left out if it contains the key, otherwise redacted, except the
 // words in `keep` (the change name).
 export function safeText(text, key, keep = []) {
@@ -83,7 +181,7 @@ export function safeText(text, key, keep = []) {
 
 // The job summary, in markdown. Everything that could come from the agent or the provider is
 // inside a code block.
-export function renderSummary({ change, model, summary, key }) {
+export function renderSummary({ change, model, summary, key, times = summarizeTimes([]) }) {
   const tools = summary.tools.map(([name, count]) => `${String(count).padStart(5)} ${name}`).join('\n');
   const errorLines = summary.errors.map((e) => `${e.type} (status ${e.status})`);
   // The messages only when the agent never ran: then they come from OpenCode or the provider
@@ -114,6 +212,8 @@ export function renderSummary({ change, model, summary, key }) {
     fence(errorLines.join('\n')),
     '### Tokens and cost',
     fence(JSON.stringify(stats, null, 2)),
+    '### Time',
+    fence(renderTimes(times, key, [change])),
     '### Final report (long tokens redacted)',
     fence(text),
     '',
@@ -139,9 +239,10 @@ function main() {
   // No events file: the agent never started. The report job then reports 0 steps.
   const events = existsSync(eventsFile) ? parseEvents(readFileSync(eventsFile, 'utf8')) : [];
   const summary = summarize(events);
+  const times = summarizeTimes(events);
 
   if (env.GITHUB_STEP_SUMMARY) {
-    appendFileSync(env.GITHUB_STEP_SUMMARY, renderSummary({ change: env.CHANGE ?? '', model: env.MODEL ?? '', summary, key }));
+    appendFileSync(env.GITHUB_STEP_SUMMARY, renderSummary({ change: env.CHANGE ?? '', model: env.MODEL ?? '', summary, key, times }));
   }
   mkdirSync(reportDir, { recursive: true });
   for (const [name, content] of Object.entries(reportFiles({ summary, key, change: env.CHANGE ?? '' }))) {
@@ -151,7 +252,7 @@ function main() {
     console.log('::warning::the implementer\'s text contains the API key: it is left out of the summary and of the PR comment; rotate the key');
   }
   // Numbers only: nothing the agent wrote reaches the log.
-  console.log(`agent run: ${summary.steps} steps, ${summary.tools.reduce((n, [, c]) => n + c, 0)} tool calls, ${summary.errors.length} errors, $${summary.costUsd.toFixed(4)}; details in the job summary`);
+  console.log(`agent run: ${summary.steps} steps, ${summary.tools.reduce((n, [, c]) => n + c, 0)} tool calls, ${summary.errors.length} errors, $${summary.costUsd.toFixed(4)}; ${seconds(times.totalMs)}: model ${seconds(times.modelMs)}, tools ${seconds(times.toolsMs)}; details in the job summary`);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
