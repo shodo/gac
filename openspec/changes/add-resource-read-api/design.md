@@ -149,10 +149,32 @@ func (h *ResourceHandler) Register(mux *http.ServeMux)
 ```
 
 - Routes: `GET /api/v1/resources` and `GET /api/v1/resources/{tenant}/{type}/{id}`. As with the
-  health endpoints, a `GET` pattern also matches `HEAD`, and `ServeMux` answers other methods with
-  `405` and `Allow: GET, HEAD`. `r.PathValue` returns each segment percent-decoded, so `my%3Adoc`
-  arrives as `my:doc` and is rejected by `NewResourceURN`. `/api/v1` versions the public API from
-  its first endpoint.
+  health endpoints, a `GET` pattern also matches `HEAD`. `r.PathValue` returns each segment
+  percent-decoded, so `my%3Adoc` arrives as `my:doc` and is rejected by `NewResourceURN`. `/api/v1`
+  versions the public API from its first endpoint.
+- JSON `405` and `404` through fallback routes. `ServeMux` answers a wrong method or an unmatched
+  path itself, with a plain-text body. To keep every API answer JSON, `Register` adds three
+  patterns without a method, each served by the handler:
+  - `/api/v1/resources` and `/api/v1/resources/{tenant}/{type}/{id}` → `methodNotAllowed`: sets
+    `Allow: GET, HEAD` and answers `405 {"error":"method not allowed"}`. `ServeMux` prefers a
+    pattern with a method over the same pattern without one, so `GET` and `HEAD` still reach the
+    real handlers and only other methods fall back.
+  - `/api/v1/` → `notFound`: answers `404 {"error":"not found"}`. A pattern ending in `/` matches
+    every path below it and loses to any more specific pattern, so it receives only paths no
+    endpoint matches: a missing or extra segment, `/api/v1/resources/`, or an unknown path, with
+    any method. The text differs from `"resource not found"` so clients can tell a malformed path
+    from a valid URN that is not stored.
+  - The `Allow` value is the constant `allowedMethods = "GET, HEAD"`, set by the handler, since
+    `ServeMux` no longer computes it for these paths.
+  - Alternative considered: wrapping the mux with a middleware that rewrites `ServeMux`'s own
+    `404`/`405` responses; rejected because it must buffer or intercept the response writer to
+    replace a body already chosen, which is more code and harder to test than three patterns.
+  - `/api/v1/` belongs to the whole API, not only to resources; `ServeMux` panics if two handlers
+    register it. While resources are the only API, `ResourceHandler.Register` owns it; when a
+    second bounded context exposes `/api/v1` endpoints, the catch-all moves to `cmd/gac` or
+    `internal/platform`.
+  - Requests outside `/api/v1/` (for example `/unknown`) keep `ServeMux`'s plain-text `404`, as do
+    `ServeMux`'s `301` redirects for unclean paths (`//`, `..`).
 - Get: build the URN with `domain.NewResourceURN(tenant, type, id)`; failure → `400
   {"error":"invalid resource URN"}` (the domain error names the part but echoes no value; the body
   stays a fixed text so clients match on it). Then `queries.Get`: `ErrResourceNotFound` → `404
@@ -214,13 +236,14 @@ Each scenario at the lowest level that can verify it, named after it:
   ignored", "Default page size" (fake asserts size 100 and returns `hasMore`), "Requested page
   size", "Maximum page size is accepted", "Out-of-range or malformed limit is rejected",
   "Malformed cursor is rejected", "Request without credentials succeeds", "POST to a resource
-  endpoint is rejected", "Database failure is reported as an internal error" (fake returns an
+  endpoint is rejected", the four "… is not found" scenarios of "Unknown API paths answer a JSON
+  error", "Database failure is reported as an internal error" (fake returns an
   error; the test reads a `slog` handler writing to a buffer). Plus a cursor round trip: the
   `next_cursor` of one response, sent back, reaches the fake as `After()` equal to the last URN.
 - **Service tests** (`service-tests/resources_test.go`), for what needs the real stack:
   "Resources are listed in URN order", "Path parts are case-sensitive", "Exact last page has no
   cursor", "Walking every page lists every resource once", "Changes between pages do not repeat or
-  skip resources", and "Database failure is reported as an internal error" (database dropped, as
+  skip resources", "Path with a missing segment is not found" (the catch-all is wired), and "Database failure is reported as an internal error" (database dropped, as
   in the health tests; the container log holds an error line), plus one get-by-URN happy path to
   prove the wiring.
   - No endpoint creates or deletes resources, so these tests write rows with SQL in the test's
@@ -238,9 +261,11 @@ Each scenario at the lowest level that can verify it, named after it:
   index range scan.
 - [Cursor is not tamper-proof] → A forged cursor can only name another starting URN, which gives a
   valid page of data the caller could list anyway.
-- [Paths with a missing or extra segment, such as `/api/v1/resources/acme/document`, match no
-  route and get `ServeMux`'s plain-text `404`, not the JSON error] → Not part of the spec; a JSON
-  catch-all can come with the next API change if clients need it.
+- [The `/api/v1/` catch-all can be registered only once] → Owned by `ResourceHandler` for now; moved
+  out when a second bounded context exposes API endpoints (D5). A double registration panics at
+  startup, so the service tests catch it.
+- [The `405` fallback sets `Allow` by hand, so a new method on a route must be added in two places]
+  → One constant, `allowedMethods`, and the unit tests check the header on both routes.
 - [Duplicate `writeJSON`] → D6; moved to `internal/platform` when a third HTTP package appears.
 
 ## Migration Plan

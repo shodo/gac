@@ -44,8 +44,9 @@ sections used by the existing adapter tests.
   (design D5, D6); verify with `httptest` unit tests and a fake `resourceQueries` for "Resource
   fields", "Stored resource is returned", "Unknown resource is not found", "Forbidden character in
   a part is rejected", "Encoded separator in a part is rejected", "Part longer than 64 characters
-  is rejected" and "POST to a resource endpoint is rejected" (`DELETE` on the get route); `make
-  check` passes
+  is rejected" and "POST to a resource endpoint is rejected" (`DELETE` on the get route: `405`,
+  `Allow: GET, HEAD`, body `{"error":"method not allowed"}` through the fallback route of design
+  D5); `make check` passes
 - [ ] 4.2 Add the list route with `limit`, `cursor` and `next_cursor` (design D5: default 100,
   cursor as `base64.RawURLEncoding` of the canonical URN); verify with unit tests for "Empty store
   lists no resources" (body exactly `{"resources":[]}`), "Unknown query parameters are ignored",
@@ -59,6 +60,11 @@ sections used by the existing adapter tests.
   (fake returns an error; the body does not contain the error text; a `slog` handler writing to
   a buffer records an error-level entry) and "Request without credentials succeeds" (both routes,
   no `Authorization` header, `200`); `make check` passes
+- [ ] 4.4 Add the `/api/v1/` catch-all answering `404 {"error":"not found"}` (design D5); verify
+  with unit tests for "Path with a missing segment is not found", "Path with an extra segment is
+  not found", "Trailing slash on the list path is not found" and "Unknown API path is not found"
+  (`GET` and `POST`), each checking `Content-Type: application/json` and the exact body, and that
+  `GET /api/v1/resources/acme/document/42` still reaches the get handler; `make check` passes
 
 ## 5. Wiring, service tests and documentation
 
@@ -70,7 +76,8 @@ sections used by the existing adapter tests.
 - [ ] 5.3 Add `service-tests/resources_test.go` with service tests for a get-by-URN happy path,
   "Resources are listed in URN order", "Path parts are case-sensitive", "Exact last page has no
   cursor", "Walking every page lists every resource once", "Changes between pages do not repeat or
-  skip resources" and "Database failure is reported as an internal error" (database dropped; the
+  skip resources", "Path with a missing segment is not found" (proves the catch-all is wired) and
+  "Database failure is reported as an internal error" (database dropped; the
   container's stderr has an error entry); `make service-test` passes
 - [ ] 5.4 Add a "Resource endpoints" section to `README.md` next to "Health endpoints": both
   routes, the resource representation, `limit` (default 100, 1–1000), `cursor`/`next_cursor`,

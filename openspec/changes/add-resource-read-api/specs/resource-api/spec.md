@@ -165,11 +165,38 @@ ignore any credentials sent.
 
 ### Requirement: Resource endpoints accept only GET
 The resource endpoints SHALL accept only the `GET` and `HEAD` methods and SHALL answer any other
-method with status `405` and an `Allow: GET, HEAD` header.
+method with status `405`, an `Allow: GET, HEAD` header and the JSON body
+`{"error":"method not allowed"}`.
 
 #### Scenario: POST to a resource endpoint is rejected
 - **WHEN** a client sends `POST /api/v1/resources` or `DELETE /api/v1/resources/acme/document/42`
-- **THEN** gac answers `405` with the header `Allow: GET, HEAD`
+- **THEN** gac answers `405` with the header `Allow: GET, HEAD`, `Content-Type: application/json`
+  and the body `{"error":"method not allowed"}`
+
+### Requirement: Unknown API paths answer a JSON error
+gac SHALL answer a request, with any method, to a path under `/api/v1/` that is not one of the
+API's endpoints with status `404` and the JSON body `{"error":"not found"}`. This body SHALL differ
+from the one for a valid resource URN that is not stored.
+
+#### Scenario: Path with a missing segment is not found
+- **WHEN** a client sends `GET /api/v1/resources/acme/document`
+- **THEN** gac answers `404` with `Content-Type: application/json` and the body
+  `{"error":"not found"}`
+
+#### Scenario: Path with an extra segment is not found
+- **WHEN** a client sends `GET /api/v1/resources/acme/document/42/extra`
+- **THEN** gac answers `404` with `Content-Type: application/json` and the body
+  `{"error":"not found"}`
+
+#### Scenario: Trailing slash on the list path is not found
+- **WHEN** a client sends `GET /api/v1/resources/`
+- **THEN** gac answers `404` with `Content-Type: application/json` and the body
+  `{"error":"not found"}`
+
+#### Scenario: Unknown API path is not found
+- **WHEN** a client sends `GET /api/v1/unknown` or `POST /api/v1/unknown`
+- **THEN** gac answers `404` with `Content-Type: application/json` and the body
+  `{"error":"not found"}`
 
 ### Requirement: Unexpected failures hide their cause
 When getting or listing resources fails for any reason other than those above, such as an
