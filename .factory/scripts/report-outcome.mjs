@@ -17,41 +17,17 @@
 import { readFileSync, appendFileSync, existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { logSafe } from './lib/log.mjs';
+import { redact, cut as cutText, fence } from './lib/text.mjs';
 
-// Same rule as the workflow's redact(): any run of 20 or more token characters could be a key.
-// A second line of defence only: the implement job drops a report that contains the key itself.
-const LONG_TOKEN = /[A-Za-z0-9_-]{20,}/g;
 // The agent's final message is cut to its last lines and characters, so a runaway report cannot
 // flood the pull request.
 const MAX_REPORT_LINES = 60;
 const MAX_REPORT_CHARS = 6000;
-const MIN_FENCE = 3;
 
-export function redact(text) {
-  return text.replace(LONG_TOKEN, '[redacted]');
-}
-
-// The last lines and characters of text, marked as cut when they are.
+// Kept as exports of this module for its tests; defined in lib/text.mjs.
+export { redact, fence };
 export function cut(text, maxLines = MAX_REPORT_LINES, maxChars = MAX_REPORT_CHARS) {
-  let lines = text.split('\n');
-  let cutDone = false;
-  if (lines.length > maxLines) {
-    lines = lines.slice(-maxLines);
-    cutDone = true;
-  }
-  let out = lines.join('\n');
-  if (out.length > maxChars) {
-    out = out.slice(-maxChars);
-    cutDone = true;
-  }
-  return cutDone ? `[... cut ...]\n${out}` : out;
-}
-
-// A fenced code block that text cannot close: the fence is longer than any run of backticks in it.
-export function fence(text) {
-  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
-  const ticks = '`'.repeat(Math.max(MIN_FENCE, longest + 1));
-  return `${ticks}text\n${text}\n${ticks}`;
+  return cutText(text, maxLines, maxChars);
 }
 
 // The status the implementer declared in its final message: the last STATUS line wins.
