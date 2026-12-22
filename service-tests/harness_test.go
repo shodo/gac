@@ -162,6 +162,18 @@ func insertResource(t *testing.T, db database, tenant, resourceType, id string) 
 		tenant, resourceType, id)
 }
 
+// createResource creates a resource through the create endpoint and fails the test unless gac
+// answers 201.
+func createResource(t *testing.T, c *gacContainer, tenant, resourceType, id string) {
+	t.Helper()
+	body := fmt.Sprintf(`{"tenant":%q,"type":%q,"id":%q}`, tenant, resourceType, id)
+	status, _, responseBody := c.send(t, http.MethodPost, "/api/v1/resources", body)
+	if status != http.StatusCreated {
+		t.Fatalf("creating resource %s/%s/%s: status = %d, want 201 (body %s)",
+			tenant, resourceType, id, status, responseBody)
+	}
+}
+
 // gacContainer is a gac container started from the image under test.
 type gacContainer struct {
 	id string
@@ -373,11 +385,17 @@ func (c *gacContainer) get(t *testing.T, path string) (int, string) {
 // do sends a request with method and path to gac and returns status, headers and body.
 func (c *gacContainer) do(t *testing.T, method, path string) (int, http.Header, string) {
 	t.Helper()
+	return c.send(t, method, path, "")
+}
+
+// send sends a request with method, path and body to gac and returns status, headers and body.
+func (c *gacContainer) send(t *testing.T, method, path, body string) (int, http.Header, string) {
+	t.Helper()
 	port, err := c.hostPort()
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
-	req, err := http.NewRequest(method, "http://127.0.0.1:"+port+path, nil)
+	req, err := http.NewRequest(method, "http://127.0.0.1:"+port+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
@@ -387,11 +405,11 @@ func (c *gacContainer) do(t *testing.T, method, path string) (int, http.Header, 
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("reading %s %s response: %v", method, path, err)
 	}
-	return resp.StatusCode, resp.Header, string(body)
+	return resp.StatusCode, resp.Header, string(responseBody)
 }
 
 func (c *gacContainer) tryGet(path string) (int, string, error) {

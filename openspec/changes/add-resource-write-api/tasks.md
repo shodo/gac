@@ -31,7 +31,7 @@ when `make check` passes.
 
 ## 2. Create endpoint
 
-- [ ] 2.1 Change `NewResourceHandler` to take the `resourceAdder` and `resourceDeleter` interfaces
+- [x] 2.1 Change `NewResourceHandler` to take the `resourceAdder` and `resourceDeleter` interfaces
   (design D6) and wire `AddResource` and `DeleteResource` in `cmd/gac` (design D7); add the
   `POST /api/v1/resources` route with the body decoding of design D4, `KindAlreadyExists` → `409`
   in `writeError`, and `listPathMethods = "GET, HEAD, POST"` for the list path's `405` fallback
@@ -43,14 +43,14 @@ when `make check` passes.
   the list path is rejected" (`PUT` and `DELETE`, `Allow: GET, HEAD, POST`), `GET` and `HEAD` on the
   list path still reach the lister, and "Database failure is reported as an internal error" for
   the adder; `make check` passes
-- [ ] 2.2 Add `send(t, method, path, body string)` (with `do` calling it with an empty body) and
+- [x] 2.2 Add `send(t, method, path, body string)` (with `do` calling it with an empty body) and
   `createResource(t, gac, tenant, type, id)` to `service-tests/harness_test.go` (design D8); add
   service tests for "Created resource can be read back", "Stored URN is a conflict", "Parts
   differing only in case create distinct resources" and "Created part longer than 64 characters is
   rejected"; in `TestPostToAResourceEndpointIsRejected`, change the list-route case to "Other
   method on the list path is rejected" (`PUT`, `Allow: GET, HEAD, POST`); add `POST` to the paths
   of `TestDatabaseFailureIsReportedAsAnInternalError`; `make service-test` passes
-- [ ] 2.3 Document `POST /api/v1/resources` in the "Resource endpoints" section of `README.md`:
+- [x] 2.3 Document `POST /api/v1/resources` in the "Resource endpoints" section of `README.md`:
   request body, `201` with `Location`, and the `400`, `409` and `413` bodies; verify that the
   documented examples match the service tests' expectations
 
