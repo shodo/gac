@@ -9,7 +9,7 @@
 //   NEEDS_MODEL 'true' for a workflow that runs a model (factory-implement.yml)
 //   MODEL       the model id the run will use (input, or the FACTORY_IMPLEMENTER_MODEL variable)
 //
-// Runs in the setup job of factory-implement.yml and factory-merge.yml, before any other job:
+// Runs in the setup job of factory-implement.yml and factory-archive.yml, before any other job:
 // they all take the change and the branch from its outputs (change=<name>, branch=change/<name>),
 // so none of them starts with an invalid name. Each workflow starts this job only for its own
 // label; the branch and repository checks are repeated here so that they are tested.
