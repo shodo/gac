@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openTasks, openTasksProblem, titleFor } from './check-change-ready.mjs';
+import { isArchived, openTasks, openTasksProblem, titleFor } from './check-change-ready.mjs';
 
 // Only unticked boxes count, nested or not; their continuation lines are not tasks.
 test('openTasks lists the first line of every unticked task', () => {
@@ -49,4 +49,21 @@ test('openTasksProblem lists at most 20 open tasks in a code block', () => {
   assert.ok(text.includes('```text\n- [ ] 1.1 task'));
   assert.ok(text.includes('- [ ] 1.20 task\n... and 5 more'));
   assert.ok(!text.includes('1.21 task'));
+});
+
+// A second factory:archive must recognise the archive the first one made, by its dated name.
+test('isArchived finds the dated archive of the change', () => {
+  // Setup: the archive directory after two changes, one with a name that contains the other.
+  const entries = ['2026-12-20-add-service-skeleton', '2026-12-22-add-resource-write-api-v2', '2026-12-22-add-resource-write-api'];
+  // SUT + Assert
+  assert.equal(isArchived('add-resource-write-api', entries), true);
+  assert.equal(isArchived('add-resource-read-api', entries), false);
+});
+
+// Only the exact name after the date counts: a longer name, or a name without a date, is another
+// change.
+test('isArchived ignores other changes and undated entries', () => {
+  // SUT + Assert
+  assert.equal(isArchived('add-resource', ['2026-12-22-add-resource-write-api']), false);
+  assert.equal(isArchived('add-x', ['add-x', 'x-add-x']), false);
 });
