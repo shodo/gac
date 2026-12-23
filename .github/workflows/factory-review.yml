@@ -1,0 +1,281 @@
+# The reviewer agent, on the pull request of one OpenSpec change. For now a dry run, started by
+# hand: it posts its review as a COMMENT and changes no label. The loop (the factory:review
+# label, factory:ready again on request_changes, factory:approved) comes once its reviews are
+# good enough.
+#
+# Three jobs, like factory-implement.yml, so that no code of the branch runs next to a token with
+# write access. The logic lives in .factory/scripts/*.mjs (tested with node --test), always taken
+# from the commit this workflow runs from (main), never from the change branch.
+#
+#   setup    Reads the pull request (GITHUB_TOKEN, read-only), refuses a fork and a branch that
+#            is not change/<name>, and gives the change, the branch and the head commit to the
+#            other jobs.
+#
+#   review   contents: read, no token in the checkout. Runs make check and make service-test on
+#            the head commit, before the agent and without the API key, and saves their exit codes
+#            and logs: the implementer does not run the service tests, so this is where they run.
+#            The review trusts only the outcome GitHub records for those steps, not the files.
+#            Then runs OpenCode with the reviewer prompt and its read-only permissions (.factory/),
+#            and hands the agent's final message, its cost and the checks' results over as an
+#            artifact (collect-review.mjs). Like the implement job, everything in this job is
+#            untrusted once the branch's tests have run, and so is its log.
+#
+#   publish  Fresh checkout of the head commit, no code of the branch run. Validates the agent's
+#            review, makes the verdict request_changes when a check failed, and posts it on the pull
+#            request with GITHUB_TOKEN (publish-review.mjs): GitHub starts no workflow for it.
+#
+# The agent has the model API key, so its raw events are never printed: the job summary shows
+# tools, errors, tokens, cost and time.
+name: Factory review
+run-name: review pull request ${{ inputs.pr }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number of the change to review (branch change/<name>)
+        required: true
+        type: number
+      model:
+        description: OpenCode model id (provider/model)
+        required: true
+        type: string
+        default: opencode/deepseek-v4.1-flash
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# One review at a time per pull request.
+concurrency:
+  group: factory-review-${{ inputs.pr }}
+  cancel-in-progress: false
+
+env:
+  OPENCODE_VERSION: 2.6.6
+  MODEL: ${{ inputs.model }}
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      change: ${{ steps.name.outputs.change }}
+      branch: ${{ steps.name.outputs.branch }}
+      commit: ${{ steps.pr.outputs.commit }}
+    steps:
+      - name: Checkout the factory scripts
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .factory/scripts
+
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # The input is a number (type: number); the API answers are passed on as data.
+      - name: Read the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+        run: |
+          json="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")"
+          state="$(jq -r .state <<<"$json")"
+          if [ "$state" != "open" ]; then echo "::error::pull request $PR is $state, not open"; exit 1; fi
+          {
+            echo "head_ref=$(jq -r .head.ref <<<"$json")"
+            echo "head_repo=$(jq -r .head.repo.full_name <<<"$json")"
+            echo "commit=$(jq -r .head.sha <<<"$json")"
+          } >> "$GITHUB_OUTPUT"
+
+      # The same check as the implementer's: a fork or a branch other than change/<name> stops here.
+      - name: Find and validate the change
+        id: name
+        env:
+          EVENT: pull_request_target
+          HEAD_REF: ${{ steps.pr.outputs.head_ref }}
+          HEAD_REPO: ${{ steps.pr.outputs.head_repo }}
+          REPO: ${{ github.repository }}
+          NEEDS_MODEL: 'true'
+        run: node .factory/scripts/check-change-name.mjs
+
+  review:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      CHANGE: ${{ needs.setup.outputs.change }}
+      COMMIT: ${{ needs.setup.outputs.commit }}
+    # Recorded by GitHub, not by the job's code: what the review trusts about the checks.
+    outputs:
+      make-check: ${{ steps.make-check.outcome }}
+      service-test: ${{ steps.service-test.outcome }}
+    steps:
+      - name: Checkout the head commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the merge base
+        run: |
+          echo "BASE=$(git merge-base origin/main HEAD)" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/checks"
+
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # Before any code of the branch runs, so the list is the branch as pushed. The publish job
+      # makes its own list for the redaction that counts. Every step takes the factory scripts
+      # from the workflow's commit (main) into a fresh directory: once the branch's tests have run,
+      # a predictable path could hold planted files.
+      - name: List the public words of the branch
+        run: |
+          scripts="$(mktemp -d)"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$scripts"
+          node "$scripts/.factory/scripts/write-public-tokens.mjs" "$RUNNER_TEMP/public-tokens.txt"
+
+      # No cache: this job runs the branch's code, which could write into the Go cache that the CI
+      # on main restores afterwards.
+      - name: Go-setup
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # The checks run here, before the agent and without the API key in their environment. Their
+      # log and exit code go to the reviewer (files in $RUNNER_TEMP/checks). The review trusts
+      # only the step outcome GitHub records (the job's outputs): the branch's tests could rewrite
+      # the files. continue-on-error: a failed check fails the review, not the run.
+      # -f Makefile: never a GNUmakefile or makefile the branch may have added.
+      - name: make check
+        id: make-check
+        continue-on-error: true
+        run: |
+          set +e
+          make -f Makefile check > "$RUNNER_TEMP/checks/make-check.log" 2>&1
+          status=$?
+          echo "$status" > "$RUNNER_TEMP/checks/make-check.exit"
+          echo "make check exited with $status"
+          exit "$status"
+
+      - name: make service-test
+        id: service-test
+        continue-on-error: true
+        run: |
+          set +e
+          make -f Makefile service-test > "$RUNNER_TEMP/checks/service-test.log" 2>&1
+          status=$?
+          echo "$status" > "$RUNNER_TEMP/checks/service-test.exit"
+          echo "make service-test exited with $status"
+          exit "$status"
+
+      - name: Install OpenCode
+        run: npm install --global "@opencode/cli@${OPENCODE_VERSION}"
+
+      - name: Load the model catalog
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          scripts="$(mktemp -d)"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$scripts"
+          node "$scripts/.factory/scripts/load-model-catalog.mjs"
+
+      - name: Prepare the agent
+        run: |
+          # Prompt and permissions from the workflow's commit (main), never from the branch.
+          mkdir -p "$HOME/.config/opencode"
+          git show "$GITHUB_SHA:.factory/opencode/reviewer.jsonc" > "$HOME/.config/opencode/opencode.jsonc"
+          chmod 444 "$HOME/.config/opencode/opencode.jsonc"
+          # The validated change name, the merge base (a commit id) and the checks directory.
+          git show "$GITHUB_SHA:.factory/prompts/reviewer.md" \
+            | sed -e "s/\${CHANGE}/$CHANGE/g" -e "s/\${BASE}/$BASE/g" -e "s|\${CHECKS}|$RUNNER_TEMP/checks|g" \
+            > "$RUNNER_TEMP/prompt.md"
+          echo "::group::effective config"
+          opencode debug config || true
+          echo "::endgroup::"
+
+      - name: Run the reviewer
+        continue-on-error: true
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          timeout 30m opencode run --auto --archived --format json --model "$MODEL" \
+            --title "review $CHANGE" "$(cat "$RUNNER_TEMP/prompt.md")" \
+            > "$RUNNER_TEMP/events.jsonl"
+
+      - name: Collect the review
+        env:
+          SECRET: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          scripts="$(mktemp -d)"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$scripts"
+          node "$scripts/.factory/scripts/collect-review.mjs" "$RUNNER_TEMP/events.jsonl" "$RUNNER_TEMP/checks" "$RUNNER_TEMP/public-tokens.txt" "$RUNNER_TEMP/review"
+
+      - name: Upload the review
+        uses: actions/upload-artifact@v7
+        with:
+          name: reviewer-report
+          path: ${{ runner.temp }}/review/
+          retention-days: 1
+
+  publish:
+    needs: [setup, review]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # The review, posted with GITHUB_TOKEN: GitHub starts no workflow for its events.
+      pull-requests: write
+    env:
+      CHANGE: ${{ needs.setup.outputs.change }}
+      COMMIT: ${{ needs.setup.outputs.commit }}
+    steps:
+      - name: Fresh checkout of the head commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Take the factory scripts from main
+        run: |
+          mkdir -p "$RUNNER_TEMP/factory"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$RUNNER_TEMP/factory"
+          echo "BASE=$(git merge-base origin/main HEAD)" >> "$GITHUB_ENV"
+
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Download the review
+        uses: actions/download-artifact@v8
+        with:
+          name: reviewer-report
+          path: ${{ runner.temp }}/review
+
+      - name: Post the review
+        env:
+          REVIEW_DIR: ${{ runner.temp }}/review
+          PR: ${{ inputs.pr }}
+          MAKE_CHECK_OUTCOME: ${{ needs.review.outputs.make-check }}
+          SERVICE_TEST_OUTCOME: ${{ needs.review.outputs.service-test }}
+          SECRET: ${{ secrets.OPENCODE_API_KEY }}
+          WRITE_TOKEN: ${{ github.token }}
+        run: node "$RUNNER_TEMP/factory/.factory/scripts/publish-review.mjs"

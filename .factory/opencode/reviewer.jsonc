@@ -1,0 +1,20 @@
+// OpenCode permissions for the reviewer. factory-review.yml copies this file to the global
+// OpenCode config directory, read-only, before the agent runs; it is never committed there.
+//
+// Allowlist, like the implementer's (see implementer.jsonc for why a denylist is not enough), but
+// read-only: no edit, and the shell only for commands that read the repository or run Go's own
+// tools. The workflow runs make check and make service-test itself before the agent and gives it
+// their output, so the reviewer needs neither make nor Docker. The last matching rule wins.
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "deny" },
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "shell", "resource": "git diff *", "effect": "allow" },
+    { "action": "shell", "resource": "git log *", "effect": "allow" },
+    { "action": "shell", "resource": "git show *", "effect": "allow" },
+    { "action": "shell", "resource": "go test *", "effect": "allow" },
+    { "action": "shell", "resource": "go vet *", "effect": "allow" },
+    { "action": "shell", "resource": "go doc *", "effect": "allow" }
+  ]
+}
