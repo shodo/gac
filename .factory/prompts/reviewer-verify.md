@@ -16,20 +16,30 @@ The findings are in `${FINDINGS}`: a JSON list, each with an `id`, the `pass` th
 
 For each finding:
 
-1. Read the code it points at, in full, and the code it depends on.
+1. Split the finding into its claims: each thing it says happens or is true (what the code does,
+   what follows from it, what a library does, what a test proves, what the specs say). Read the
+   code it points at, in full, and the code and documents it depends on.
 2. When the problem depends on what a library does (Go's standard library, pgx, PostgreSQL), check
    it: the sources of the Go standard library are in `${GOROOT_SRC}/`, the sources of every module
    the code uses are in `${GOMODCACHE}/`, one directory per module and version as `go.mod` names
    them (for example `${GOMODCACHE}/github.com/jackc/pgx/v5@v5.13.0/`; an upper-case letter in the
    path is written `!` plus the lower-case letter). Read the function and its documentation; do not
-   rely on memory.
-3. Follow the input or the sequence of events the finding names, step by step. Does it happen?
+   rely on memory. For PostgreSQL locks, read `${REFERENCE}/postgres-locks.md`.
+3. Check each claim on its own: follow the input or the sequence of events step by step. Does it
+   happen?
 4. Decide:
-   - **confirmed**: the problem is real as written;
-   - **reframed**: the stated consequence does not happen, but there is a real, smaller problem
-     behind it. Write the problem as it really is, and the fix if it changes;
-   - **rejected**: there is no problem, or the code relies on a behaviour that the library's
-     documentation promises.
+   - **confirmed**: every claim holds;
+   - **reframed**: some claim is false, but a real problem remains, often smaller. Write the
+     problem without the false claims, and the fix if it changes. A finding whose main claim holds
+     but adds one that does not is reframed, never confirmed;
+   - **rejected**: the main claim is false, or the code relies on a behaviour that the library's
+     documentation promises. Give the **evidence**: the file and line, or the words of the code,
+     the specs, the design or the library's documentation, that show it is false. A finding you
+     disagree with but cannot show false with such evidence is not rejected: confirm or reframe it,
+     with severity `minor` when it is a matter of judgement;
+   - **duplicate**: it reports the same problem as a finding with a smaller id (the same test, the
+     same lines, the same cause, even at another line or from another pass). Give `duplicate_of`,
+     that finding's id. Judge the other finding on its own.
 5. Give a **severity**:
    - **blocking**: a defect: wrong behaviour, lost or corrupted data, a test that proves nothing,
      a missing test of a scenario, a broken rule of `AGENTS.md`, a defect of the specs;
@@ -77,15 +87,25 @@ code block, and nothing else, with one verdict for every finding:
       "id": 3,
       "outcome": "rejected",
       "severity": "minor",
-      "reason": "net/http documents that the server closes the request body: the handler need not close it."
+      "reason": "net/http documents that the server closes the request body: the handler need not close it.",
+      "evidence": "net/http/server.go: \"The Server will close the request body. The ServeHTTP Handler does not need to.\""
+    },
+    {
+      "id": 4,
+      "outcome": "duplicate",
+      "duplicate_of": 1,
+      "reason": "Same ignored error of Store in Handle, reported by another pass."
     }
   ]
 }
 ```
 
 - `id`: the finding's id in `${FINDINGS}`.
-- `outcome`: `confirmed`, `reframed` or `rejected`.
+- `outcome`: `confirmed`, `reframed`, `rejected` or `duplicate`.
 - `severity`: `blocking` or `minor`.
 - `reason`: what you checked and what you found, in one or two sentences, naming the function or
   the documentation you read.
 - `problem` and `fix`: only for `reframed`.
+- `evidence`: only for `rejected`, and required: where the claim is shown false (`path:line`, or
+  the documentation's words).
+- `duplicate_of`: only for `duplicate`, the smaller id of the finding it repeats.

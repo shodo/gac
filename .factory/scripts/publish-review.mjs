@@ -40,7 +40,7 @@ export const CATEGORIES = ['spec', 'bug', 'design', 'test-missing', 'test-unclea
 const FOR_A_PERSON = new Set(['design']);
 const VERDICTS = ['approve', 'request_changes'];
 export const SEVERITIES = ['blocking', 'minor'];
-export const OUTCOMES = ['confirmed', 'reframed', 'rejected'];
+export const OUTCOMES = ['confirmed', 'reframed', 'rejected', 'duplicate'];
 const MAX_FINDINGS = 30;
 const MAX_EXAMINED = 500;
 const MAX_UNEXAMINED_SHOWN = 30;
@@ -232,8 +232,9 @@ export function parsePasses(reviews, passes) {
 
 // The verification agent's verdicts, validated against the merged findings it was given (ids 1 to
 // `count`, in mergeFindings order): { verdicts: Map<id, verdict> } or { error }. A verdict with an
-// unknown id, outcome or severity is dropped; a reframed finding without a new problem is kept as
-// confirmed. A finding with no verdict stays as the pass reported it.
+// unknown id or outcome is dropped, and so is a rejection without evidence and a duplicate that
+// does not name a smaller id: the finding then stays as the pass reported it, not verified. A
+// reframed finding without a new problem is kept as confirmed.
 export function parseVerdicts(message, count) {
   const { review, error } = extractJson(message);
   if (error) return { error };
@@ -242,36 +243,58 @@ export function parseVerdicts(message, count) {
   for (const v of review.verdicts.slice(0, MAX_FINDINGS * 4)) {
     if (v === null || typeof v !== 'object' || !Number.isInteger(v.id) || v.id < 1 || v.id > count) continue;
     if (!OUTCOMES.includes(v.outcome) || verdicts.has(v.id)) continue;
+    if (v.outcome === 'rejected' && str(v.evidence) === '') continue;
+    if (v.outcome === 'duplicate' && !(Number.isInteger(v.duplicate_of) && v.duplicate_of >= 1 && v.duplicate_of < v.id)) continue;
     const outcome = v.outcome === 'reframed' && str(v.problem) === '' ? 'confirmed' : v.outcome;
     verdicts.set(v.id, {
       outcome,
       severity: SEVERITIES.includes(v.severity) ? v.severity : null,
       reason: str(v.reason),
+      evidence: str(v.evidence),
       problem: str(v.problem),
       fix: str(v.fix),
+      duplicateOf: outcome === 'duplicate' ? v.duplicate_of : null,
     });
   }
   return { verdicts };
 }
 
-// The findings after verification: { kept, rejected }. A rejected finding leaves the list with the
-// reason; a reframed one takes the new problem, fix and severity; a confirmed one may get a severity.
+// The findings after verification: { kept, rejected, duplicates }. A rejected finding leaves the
+// list with the reason and evidence; a duplicate leaves it, and the finding it repeats records its
+// pass (alsoBy), when that finding is still in the list (otherwise the duplicate mark is ignored);
+// a reframed one takes the new problem, fix and severity; a confirmed one may get a severity.
 export function applyVerdicts(findings, verdicts) {
   const kept = [];
   const rejected = [];
+  let duplicates = 0;
+  const keptById = new Map();
   findings.forEach((finding, index) => {
-    const v = verdicts?.get(index + 1);
-    if (!v) { kept.push(finding); return; }
-    if (v.outcome === 'rejected') { rejected.push({ ...finding, reason: v.reason }); return; }
-    const updated = { ...finding, verified: v.outcome, reason: v.reason };
+    const id = index + 1;
+    const v = verdicts?.get(id);
+    if (!v) { const same = { ...finding, alsoBy: [] }; kept.push(same); keptById.set(id, same); return; }
+    if (v.outcome === 'rejected') { rejected.push({ ...finding, reason: v.reason, evidence: v.evidence }); return; }
+    if (v.outcome === 'duplicate') {
+      const original = keptById.get(v.duplicateOf);
+      if (original) {
+        if (finding.pass && finding.pass !== original.pass && !original.alsoBy.includes(finding.pass)) original.alsoBy.push(finding.pass);
+        duplicates += 1;
+      } else {
+        const same = { ...finding, alsoBy: [] };
+        kept.push(same);
+        keptById.set(id, same);
+      }
+      return;
+    }
+    const updated = { ...finding, verified: v.outcome, reason: v.reason, alsoBy: [] };
     if (v.severity) updated.severity = v.severity;
     if (v.outcome === 'reframed') {
       updated.problem = v.problem;
       if (v.fix) updated.fix = v.fix;
     }
     kept.push(updated);
+    keptById.set(id, updated);
   });
-  return { kept, rejected };
+  return { kept, rejected, duplicates };
 }
 
 // The verdict that counts: a failed check always asks for changes, and so does any blocking finding
@@ -295,7 +318,8 @@ export function renderFinding(finding, safe, withPlace) {
   lines.push(`Problem: ${finding.problem}`);
   if (finding.fix) lines.push(`Fix: ${finding.fix}`);
   if (finding.verified === 'reframed' && finding.reason) lines.push(`Reframed by verification: ${finding.reason}`);
-  const pass = finding.pass ? ` · ${PASS_TITLES[finding.pass]} pass` : '';
+  const passes = finding.pass ? [finding.pass, ...(finding.alsoBy ?? [])].map((p) => PASS_TITLES[p]) : [];
+  const pass = passes.length > 0 ? ` · ${passes.join(', ')} pass${passes.length > 1 ? 'es' : ''}` : '';
   const person = FOR_A_PERSON.has(finding.category) ? ' (for a person: the specs or the design)' : '';
   const severity = finding.severity === 'minor' ? ' · minor' : '';
   const verified = finding.verified ? ` · ${finding.verified}` : '';
@@ -310,6 +334,7 @@ function renderRejected(finding, safe) {
   const lines = [];
   if (finding.path) lines.push(`Where: ${finding.path}${finding.line ? `:${finding.line}` : ''}`);
   lines.push(`Problem: ${finding.problem}`, `Rejected because: ${finding.reason || '(no reason given)'}`);
+  if (finding.evidence) lines.push(`Evidence: ${finding.evidence}`);
   return `**${finding.category}** · ${PASS_TITLES[finding.pass]} pass\n\n${fence(wrap(safe(lines.join('\n'))))}`;
 }
 const money = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
@@ -335,7 +360,7 @@ export function buildReview({ reviews, passes, verification, outcomes, commentab
   const merged = mergeFindings(parsedByPass);
   // The verification pass, when it ran: its verdicts refer to the merged findings by position.
   const checked = verification ? parseVerdicts(typeof verification.message === 'string' ? verification.message : '', merged.length) : null;
-  const { kept: findings, rejected } = applyVerdicts(merged, checked?.verdicts);
+  const { kept: findings, rejected, duplicates } = applyVerdicts(merged, checked?.verdicts);
   const verdict = decideVerdict(ran.map((pass) => parsedByPass[pass]), failed, findings);
 
   const comments = [];
@@ -387,7 +412,7 @@ export function buildReview({ reviews, passes, verification, outcomes, commentab
     `| **total** | ${totalSteps + (Number.isInteger(verification?.steps) ? verification.steps : 0)} | $${(totalCost + (money(verification?.cost_usd) ?? 0)).toFixed(4)} | ${findings.length} | |`,
     '',
     verification
-      ? (checked.error ? `Verification gave no usable result (${checked.error}): the findings below are not verified.` : `Verification: ${findings.filter((f) => f.verified === 'confirmed').length} confirmed, ${findings.filter((f) => f.verified === 'reframed').length} reframed, ${rejected.length} rejected, ${findings.filter((f) => !f.verified).length} without a verdict. ${findings.filter((f) => f.severity === 'minor').length} of the findings left are minor.`)
+      ? (checked.error ? `Verification gave no usable result (${checked.error}): the findings below are not verified.` : `Verification: ${findings.filter((f) => f.verified === 'confirmed').length} confirmed, ${findings.filter((f) => f.verified === 'reframed').length} reframed, ${rejected.length} rejected, ${duplicates} merged as duplicates, ${findings.filter((f) => !f.verified).length} without a verdict. ${findings.filter((f) => f.severity === 'minor').length} of the findings left are minor.`)
       : 'Not verified.',
     '',
   ];

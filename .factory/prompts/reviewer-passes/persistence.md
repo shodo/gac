@@ -14,11 +14,12 @@ Categories: **bug**, **design**.
 3. Locks: for each `SELECT ... FOR UPDATE`, `FOR NO KEY UPDATE`, `FOR SHARE`, `LOCK TABLE` or
    advisory lock:
    - which rows it locks, and whether those are all the rows the decision depends on;
-   - its strength. `FOR UPDATE` also blocks every `INSERT`, and every `UPDATE` of a key, in
-     other tables whose foreign key points at the locked row, because those take `FOR KEY SHARE`
-     on it. `FOR NO KEY UPDATE` does not, and is enough when the transaction neither deletes the
-     row nor changes its key. A lock stronger than the transaction needs is a finding: severity
-     `blocking` when it blocks operations the specs expect to run side by side, `minor` otherwise;
+   - its mode: is it the weakest that still blocks every operation that could break the decision?
+     Which other operations does it block (writes to the same row, writes elsewhere that lock the
+     row implicitly), and should it? Read `${REFERENCE}/postgres-locks.md` for what each mode
+     blocks and which statements take which lock; do not rely on memory. A lock too weak to give
+     the guarantee is a **bug**; one stronger than needed is a finding with severity `blocking` when
+     it blocks operations the specs expect to run side by side, `minor` otherwise;
    - how long it is held: what runs between taking it and the commit (round trips, work in Go).
 4. Transactions: all the writes of one operation in one transaction; rolled back on every error
    path; rows closed; the context passed to every statement; no transaction left open on an early
