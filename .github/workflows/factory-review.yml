@@ -3,29 +3,33 @@
 # label, factory:ready again on request_changes, factory:approved) comes once its reviews are
 # good enough.
 #
-# Three jobs, like factory-implement.yml, so that no code of the branch runs next to a token with
-# write access. The logic lives in .factory/scripts/*.mjs (tested with node --test), always taken
-# from the commit this workflow runs from (main), never from the change branch.
+# No code of the branch ever runs next to the model API key or a token with write access. The
+# logic lives in .factory/scripts/*.mjs (tested with node --test), always taken from the commit
+# this workflow runs from (main), never from the change branch.
 #
-#   setup    Reads the pull request (GITHUB_TOKEN, read-only), refuses a fork and a branch that
-#            is not change/<name>, and gives the change, the branch and the head commit to the
-#            other jobs.
+#   setup         Reads the pull request (GITHUB_TOKEN, read-only), refuses a fork and a branch
+#                 that is not change/<name>, and gives the change and the head commit to the
+#                 other jobs.
 #
-#   review   contents: read, no token in the checkout. Runs make check and make service-test on
-#            the head commit, before the agent and without the API key, and saves their exit codes
-#            and logs: the implementer does not run the service tests, so this is where they run.
-#            The review trusts only the outcome GitHub records for those steps, not the files.
-#            Then runs OpenCode with the reviewer prompt and its read-only permissions (.factory/),
-#            and hands the agent's final message, its cost and the checks' results over as an
-#            artifact (collect-review.mjs). Like the implement job, everything in this job is
-#            untrusted once the branch's tests have run, and so is its log.
+#   make-check,   Each on its own runner, with no secret: run the check on the head commit and
+#   service-test  upload its log. The implementer does not run the service tests, so this is
+#                 where they run for a change. Their result is the job result GitHub records,
+#                 which the branch's code cannot change; on separate runners, one check cannot
+#                 tamper with the other. A failed check fails its job, not the review.
 #
-#   publish  Fresh checkout of the head commit, no code of the branch run. Validates the agent's
-#            review, makes the verdict request_changes when a check failed, and posts it on the pull
-#            request with GITHUB_TOKEN (publish-review.mjs): GitHub starts no workflow for it.
+#   review        A fresh runner that runs no code of the branch: the agent has the key, and the
+#                 reviewer's permissions (.factory/opencode/reviewer.jsonc) let it read files and
+#                 git history only. Refuses a branch holding OpenCode configuration, which would
+#                 change those permissions. Gives the agent the checks' logs and results, runs it
+#                 with the reviewer prompt, and uploads its final message and cost
+#                 (collect-review.mjs).
 #
-# The agent has the model API key, so its raw events are never printed: the job summary shows
-# tools, errors, tokens, cost and time.
+#   publish       Fresh checkout, no code of the branch run. Validates the agent's review, makes
+#                 the verdict request_changes when a check failed, and posts it on the pull request
+#                 with GITHUB_TOKEN (publish-review.mjs): GitHub starts no workflow for it.
+#
+# The agent's raw events are never printed: the job summary shows tools, errors, tokens, cost
+# and time.
 name: Factory review
 run-name: review pull request ${{ inputs.pr }}
 
@@ -109,19 +113,80 @@ jobs:
           NEEDS_MODEL: 'true'
         run: node .factory/scripts/check-change-name.mjs
 
-  review:
+  make-check:
     needs: setup
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the head commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.setup.outputs.commit }}
+          persist-credentials: false
+
+      # The cache stays off: this job runs the branch's code, which could write into the Go cache
+      # that the CI on main restores afterwards.
+      - name: Go-setup
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # -f Makefile: never a GNUmakefile or makefile the branch may have added.
+      - name: make check
+        run: make -f Makefile check 2>&1 | tee "$RUNNER_TEMP/make-check.log"
+
+      - name: Upload the log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: check-make-check
+          path: ${{ runner.temp }}/make-check.log
+          retention-days: 1
+
+  service-test:
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the head commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.setup.outputs.commit }}
+          persist-credentials: false
+
+      - name: Go-setup
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: make service-test
+        run: make -f Makefile service-test 2>&1 | tee "$RUNNER_TEMP/service-test.log"
+
+      - name: Upload the log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: check-service-test
+          path: ${{ runner.temp }}/service-test.log
+          retention-days: 1
+
+  review:
+    needs: [setup, make-check, service-test]
+    # Also when a check failed: its failure is part of the review.
+    if: ${{ !cancelled() && needs.setup.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
     env:
       CHANGE: ${{ needs.setup.outputs.change }}
       COMMIT: ${{ needs.setup.outputs.commit }}
-    # Recorded by GitHub, not by the job's code: what the review trusts about the checks.
-    outputs:
-      make-check: ${{ steps.make-check.outcome }}
-      service-test: ${{ steps.service-test.outcome }}
     steps:
       - name: Checkout the head commit
         uses: actions/checkout@v7
@@ -130,60 +195,45 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Find the merge base
-        run: |
-          echo "BASE=$(git merge-base origin/main HEAD)" >> "$GITHUB_ENV"
-          mkdir -p "$RUNNER_TEMP/checks"
-
       - name: Node-setup
         uses: actions/setup-node@v7
         with:
           node-version: 24
 
-      # Before any code of the branch runs, so the list is the branch as pushed. The publish job
-      # makes its own list for the redaction that counts. Every step takes the factory scripts
-      # from the workflow's commit (main) into a fresh directory: once the branch's tests have run,
-      # a predictable path could hold planted files.
+      # No code of the branch runs in this job, so the factory scripts can be taken from main once.
+      - name: Take the factory scripts from main
+        run: |
+          mkdir -p "$RUNNER_TEMP/factory" "$RUNNER_TEMP/checks"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$RUNNER_TEMP/factory"
+          echo "SCRIPTS=$RUNNER_TEMP/factory/.factory/scripts" >> "$GITHUB_ENV"
+          echo "BASE=$(git merge-base origin/main HEAD)" >> "$GITHUB_ENV"
+
+      # OpenCode would load the branch's own config on top of the reviewer's permissions.
+      - name: Check that the branch holds no agent configuration
+        run: node "$SCRIPTS/check-agent-config.mjs"
+
       - name: List the public words of the branch
-        run: |
-          scripts="$(mktemp -d)"
-          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$scripts"
-          node "$scripts/.factory/scripts/write-public-tokens.mjs" "$RUNNER_TEMP/public-tokens.txt"
+        run: node "$SCRIPTS/write-public-tokens.mjs" "$RUNNER_TEMP/public-tokens.txt"
 
-      # No cache: this job runs the branch's code, which could write into the Go cache that the CI
-      # on main restores afterwards.
-      - name: Go-setup
-        uses: actions/setup-go@v7
+      # The logs of the check jobs (missing when a job did not get as far), and their results as
+      # GitHub recorded them, as exit codes for the agent: 0 when the job succeeded.
+      - name: Download the check logs
+        continue-on-error: true
+        uses: actions/download-artifact@v8
         with:
-          go-version-file: go.mod
-          cache: false
+          pattern: check-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/checks
 
-      # The checks run here, before the agent and without the API key in their environment. Their
-      # log and exit code go to the reviewer (files in $RUNNER_TEMP/checks). The review trusts
-      # only the step outcome GitHub records (the job's outputs): the branch's tests could rewrite
-      # the files. continue-on-error: a failed check fails the review, not the run.
-      # -f Makefile: never a GNUmakefile or makefile the branch may have added.
-      - name: make check
-        id: make-check
-        continue-on-error: true
+      - name: Record the check results
+        env:
+          MAKE_CHECK_RESULT: ${{ needs.make-check.result }}
+          SERVICE_TEST_RESULT: ${{ needs.service-test.result }}
         run: |
-          set +e
-          make -f Makefile check > "$RUNNER_TEMP/checks/make-check.log" 2>&1
-          status=$?
-          echo "$status" > "$RUNNER_TEMP/checks/make-check.exit"
-          echo "make check exited with $status"
-          exit "$status"
-
-      - name: make service-test
-        id: service-test
-        continue-on-error: true
-        run: |
-          set +e
-          make -f Makefile service-test > "$RUNNER_TEMP/checks/service-test.log" 2>&1
-          status=$?
-          echo "$status" > "$RUNNER_TEMP/checks/service-test.exit"
-          echo "make service-test exited with $status"
-          exit "$status"
+          code() { if [ "$1" = success ]; then echo 0; else echo 1; fi; }
+          code "$MAKE_CHECK_RESULT" > "$RUNNER_TEMP/checks/make-check.exit"
+          code "$SERVICE_TEST_RESULT" > "$RUNNER_TEMP/checks/service-test.exit"
+          echo "make check: $MAKE_CHECK_RESULT, make service-test: $SERVICE_TEST_RESULT"
 
       - name: Install OpenCode
         run: npm install --global "@opencode/cli@${OPENCODE_VERSION}"
@@ -191,10 +241,7 @@ jobs:
       - name: Load the model catalog
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
-        run: |
-          scripts="$(mktemp -d)"
-          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$scripts"
-          node "$scripts/.factory/scripts/load-model-catalog.mjs"
+        run: node "$SCRIPTS/load-model-catalog.mjs"
 
       - name: Prepare the agent
         run: |
@@ -222,10 +269,7 @@ jobs:
       - name: Collect the review
         env:
           SECRET: ${{ secrets.OPENCODE_API_KEY }}
-        run: |
-          scripts="$(mktemp -d)"
-          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$scripts"
-          node "$scripts/.factory/scripts/collect-review.mjs" "$RUNNER_TEMP/events.jsonl" "$RUNNER_TEMP/checks" "$RUNNER_TEMP/public-tokens.txt" "$RUNNER_TEMP/review"
+        run: node "$SCRIPTS/collect-review.mjs" "$RUNNER_TEMP/events.jsonl" "$RUNNER_TEMP/checks" "$RUNNER_TEMP/public-tokens.txt" "$RUNNER_TEMP/review"
 
       - name: Upload the review
         uses: actions/upload-artifact@v7
@@ -235,7 +279,8 @@ jobs:
           retention-days: 1
 
   publish:
-    needs: [setup, review]
+    needs: [setup, make-check, service-test, review]
+    if: ${{ !cancelled() && needs.review.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -274,8 +319,8 @@ jobs:
         env:
           REVIEW_DIR: ${{ runner.temp }}/review
           PR: ${{ inputs.pr }}
-          MAKE_CHECK_OUTCOME: ${{ needs.review.outputs.make-check }}
-          SERVICE_TEST_OUTCOME: ${{ needs.review.outputs.service-test }}
+          MAKE_CHECK_OUTCOME: ${{ needs.make-check.result }}
+          SERVICE_TEST_OUTCOME: ${{ needs.service-test.result }}
           SECRET: ${{ secrets.OPENCODE_API_KEY }}
           WRITE_TOKEN: ${{ github.token }}
         run: node "$RUNNER_TEMP/factory/.factory/scripts/publish-review.mjs"

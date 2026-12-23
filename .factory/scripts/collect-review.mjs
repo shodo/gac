@@ -4,10 +4,10 @@
 //          node collect-review.mjs <events.jsonl> <checks-dir> <keep-file> <out-dir>
 //
 //   <events.jsonl>  OpenCode's JSON events of the reviewer run
-//   <checks-dir>    make-check.{exit,log} and service-test.{exit,log}, written by the workflow
-//                   before the agent ran
-//   <keep-file>     the long words of the branch's tracked files, one per line (written before
-//                   any code of the branch ran): redact() leaves them in the text
+//   <checks-dir>    make-check.{exit,log} and service-test.{exit,log}: the logs of the check jobs
+//                   and their results as exit codes
+//   <keep-file>     the long words of the branch's tracked files, one per line: redact() leaves
+//                   them in the text
 //   <out-dir>       gets review.json, uploaded for the publish job
 //
 // Writes the job summary (tools, tokens, cost, time) like the implementer's, and review.json:
@@ -17,8 +17,8 @@
 // redacted, and the agent's message is left out whole when it contains the key: the artifact of a
 // public repository can be downloaded by any signed-in user.
 //
-// Runs in the review job, after the agent and after the branch's tests: its output is untrusted,
-// and the publish job redacts and validates it again.
+// Runs in the review job, after the agent. The logs were written by the branch's code and the
+// message by the agent: the publish job redacts and validates them again.
 
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';

@@ -49,6 +49,7 @@ done when the rest passes, and do not mention the skipped command in your final 
   particular, never edit the proposal, the design or the specs to fit your implementation.
 - `AGENTS.md`, `CLAUDE.md`, `Makefile`, `go.work`, `.golangci.yml`, `.golangci/`, `scripts/`,
   `.github/`, `.factory/`, `.agents/`.
+- Agent configuration, at any level: `opencode.json`, `opencode.jsonc`, `.opencode/`, `.claude/`.
 - Existing SQL migrations (`migrations/*.sql`). Adding a new migration is allowed.
 
 The workflow rejects your work if you change any of them.

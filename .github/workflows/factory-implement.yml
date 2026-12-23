@@ -140,6 +140,13 @@ jobs:
           # The agent must not find a GitHub token in .git/config.
           persist-credentials: false
 
+      # OpenCode would load the branch's own config on top of the permissions from main.
+      - name: Check that the branch holds no agent configuration
+        run: |
+          scripts="$(mktemp -d)"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$scripts"
+          node "$scripts/.factory/scripts/check-agent-config.mjs"
+
       - name: Check that the change exists
         run: |
           test -f "openspec/changes/$CHANGE/tasks.md" || {

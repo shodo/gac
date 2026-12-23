@@ -197,8 +197,8 @@ test('foldComments appends the line comments to the body', () => {
   assert.equal(foldComments('B', []), 'B');
 });
 
-// The branch's tests run on the same machine and could rewrite the exit files: GitHub's step
-// outcome decides, the file only refines a failure.
+// The exit files come from the review job: the job result GitHub recorded decides, the file only
+// refines a failure.
 test('applyOutcomes trusts the recorded outcome over the exit files', () => {
   // Setup
   const forged = [{ name: 'make-check', exit: 0, log: 'ok' }, { name: 'service-test', exit: 0, log: 'ok' }];

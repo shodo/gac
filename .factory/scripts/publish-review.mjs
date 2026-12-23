@@ -5,14 +5,15 @@
 //   PR          the pull request number
 //   COMMIT      the commit the reviewer reviewed (the pull request's head when the run started)
 //   BASE        where the branch left main (git merge-base), for the diff
-//   MAKE_CHECK_OUTCOME, SERVICE_TEST_OUTCOME  the outcome GitHub recorded for the two check steps
-//               of the review job (success, failure, ...): what counts, not the exit codes in
-//               review.json, which the branch's tests could have rewritten
+//   MAKE_CHECK_OUTCOME, SERVICE_TEST_OUTCOME  the results GitHub recorded for the two check jobs
+//               (success, failure, ...): what counts, not the exit codes in review.json, which
+//               come from a file of the review job
 //   CHANGE, MODEL, SECRET (the model API key, only to check that no text contains it)
 //   WRITE_TOKEN a token with pull-requests: write (the workflow's GITHUB_TOKEN)
 //
 // Runs in the publish job, which runs no code of the branch. review.json comes from the review
-// job, which did (the tests, and the agent): everything in it is untrusted. The agent's message
+// job, where the agent ran, and holds the checks' logs, written by the branch's code: everything
+// in it is untrusted. The agent's message
 // is parsed and validated here (parseReview): an unknown category, a path outside the repository
 // or a line that is not a number drops the finding. Agent text is redacted again, with the long
 // words of this checkout kept, and shown only inside code blocks, where GitHub renders no
@@ -120,7 +121,7 @@ export function failedChecks(checks) {
     .map((c) => ({ name: c.name, exit: Number.isInteger(c.exit) ? c.exit : null, log: typeof c.log === 'string' ? c.log : '' }));
 }
 
-// The checks with their exit code set from the outcome GitHub recorded: success is 0; any other
+// The checks with their exit code set from the result GitHub recorded for their job: success is 0; any other
 // outcome is the exit code of the file when it is not 0, else 1; a check with no outcome did not
 // run. The logs stay those of review.json.
 export function applyOutcomes(checks, outcomes) {

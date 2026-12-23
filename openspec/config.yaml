@@ -10,7 +10,7 @@ rules:
   tasks:
     # The implementer may not change protected paths (.factory/scripts/lib/rules.mjs): a change
     # that needs one waits for a separate pull request made by a person.
-    - "Never write a task that changes a protected path: openspec/ (outside this change's own directory), AGENTS.md, CLAUDE.md, Makefile, go.work, .gitattributes, .golangci*, scripts/, .github/, .factory/, .agents/. If the change needs one, name it in design.md as a prerequisite: a person makes it in a separate pull request, merged before the change is implemented."
+    - "Never write a task that changes a protected path: openspec/ (outside this change's own directory), AGENTS.md, CLAUDE.md, Makefile, go.work, .gitattributes, .golangci*, scripts/, .github/, .factory/, .agents/, and agent configuration at any level (opencode.json, opencode.jsonc, .opencode/, .claude/). If the change needs one, name it in design.md as a prerequisite: a person makes it in a separate pull request, merged before the change is implemented."
     # make service-test is the slowest command: the implementer never runs it. The reviewer's
     # workflow runs it after the implementer, and CI runs it again after the archive.
     - "No task runs `make service-test`. A task that writes or changes service tests or adapter tests verifies that they compile with `go vet -tags servicetest ./service-tests/... ./internal/.../infra/...`: the factory's review workflow runs them."
