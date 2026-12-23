@@ -215,21 +215,33 @@ jobs:
       - name: List the public words of the branch
         run: node "$SCRIPTS/write-public-tokens.mjs" "$RUNNER_TEMP/public-tokens.txt"
 
-      # The logs of the check jobs (missing when a job did not get as far), and their results as
+      # The logs of the check jobs (missing when a job did not get as far), each by its exact name
+      # into a directory of its own: they come from jobs that ran the branch's code. Only the
+      # expected regular file is copied into the checks directory, next to the job results as
       # GitHub recorded them, as exit codes for the agent: 0 when the job succeeded.
-      - name: Download the check logs
+      - name: Download the make check log
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          pattern: check-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/checks
+          name: check-make-check
+          path: ${{ runner.temp }}/downloads/make-check
+
+      - name: Download the service test log
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: check-service-test
+          path: ${{ runner.temp }}/downloads/service-test
 
       - name: Record the check results
         env:
           MAKE_CHECK_RESULT: ${{ needs.make-check.result }}
           SERVICE_TEST_RESULT: ${{ needs.service-test.result }}
         run: |
+          for name in make-check service-test; do
+            log="$RUNNER_TEMP/downloads/$name/$name.log"
+            if [ -f "$log" ] && [ ! -L "$log" ]; then cp "$log" "$RUNNER_TEMP/checks/$name.log"; fi
+          done
           code() { if [ "$1" = success ]; then echo 0; else echo 1; fi; }
           code "$MAKE_CHECK_RESULT" > "$RUNNER_TEMP/checks/make-check.exit"
           code "$SERVICE_TEST_RESULT" > "$RUNNER_TEMP/checks/service-test.exit"

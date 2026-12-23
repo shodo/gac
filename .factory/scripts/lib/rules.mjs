@@ -30,8 +30,8 @@ export const PROTECTED = new RegExp(
     '^\\.factory/',
     '^\\.agents/',
     '(^|/)opencode\\.jsonc?$',
-    '(^|/)\\.opencode/',
-    '(^|/)\\.claude/',
+    '(^|/)\\.opencode(/|$)',
+    '(^|/)\\.claude(/|$)',
   ].join('|'),
 );
 
@@ -39,7 +39,9 @@ export const PROTECTED = new RegExp(
 // (permissions, agents, commands, plugins, which run code) and Claude's. Their permissions come
 // only from .factory/opencode/, so a checkout holding any of these stops the run before the
 // agent starts (check-agent-config.mjs), and the implementer may never add one (PROTECTED).
-export const AGENT_CONFIG = /(^|\/)(opencode\.jsonc?$|\.opencode\/|\.claude\/)/;
+// The entry itself counts, not only its contents: a symlink named .opencode is a single tracked
+// entry that OpenCode would follow.
+export const AGENT_CONFIG = /(^|\/)(opencode\.jsonc?|\.opencode|\.claude)(\/|$)/;
 
 // Merged SQL migrations are never edited or deleted; new ones may be added. The Go files in
 // migrations/ (the embed and its test) are ordinary code. A git pathspec, for `git diff`.
