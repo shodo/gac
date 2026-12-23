@@ -24,12 +24,39 @@ is everything from `${BASE}` (where the branch left `main`) to `HEAD`: see it wi
 
 ## What to look for
 
+Ask three questions, not only the first:
+
+1. Does the code do what the specs and the design say?
+2. Is the code correct on its own? Code can match every scenario and still be wrong. Try to break
+   it: for each function the change adds or touches, think of the inputs and situations no
+   scenario mentions, and follow what the code does with them:
+   - empty, missing, `null`, zero, negative, maximum and just-over-maximum values; Unicode,
+     case and whitespace; duplicates;
+   - two requests at the same time on the same data: lost updates, check-then-act races,
+     transactions that do not cover every write, isolation;
+   - a failure halfway: an error from the database or from a later step, a context cancelled or
+     timed out; what is left written, what the caller is told;
+   - errors: ignored, swallowed, wrapped so that `errors.Is` no longer matches, mapped to the
+     wrong status code, or leaking internal details to the caller;
+   - resources not closed (rows, transactions, bodies), unbounded input or memory, queries run
+     once per item;
+   - SQL built from strings, input used without validation.
+3. Is the change itself sound? The specs and the design can be wrong too: two requirements that
+   contradict each other, a case they leave undefined, or behaviour that would be a defect even
+   if implemented exactly as written (data that can be lost or corrupted, an operation that
+   cannot be made safe under concurrency, a security hole, an API that cannot be used
+   correctly).
+
 Report only these:
 
 - **spec**: a requirement or scenario of the delta specs that the code does not implement, or
   implements differently.
-- **bug**: code that is wrong whatever the spec says: an error ignored, a resource not closed, a
-  race, a wrong status code, a query that breaks on some input.
+- **bug**: code that is wrong whatever the spec says (question 2). Name the input or the
+  sequence of events that breaks it, and what happens.
+- **design**: a defect in the specs or the design themselves (question 3). Point `path` and
+  `line` at the requirement or decision in `openspec/changes/${CHANGE}/`, say what goes wrong
+  and with which input or sequence of events, and in `fix` what the specs or the design should
+  say instead. The implementer may not change them: a person reads these findings.
 - **test-missing**: a scenario with no test that covers it.
 - **test-unclear**: a test that does not separate preparation, the call to the code under test and
   the assertions with the comments `// Setup`, `// SUT` and `// Assert`, or that has no short
@@ -42,7 +69,8 @@ Report only these:
 
 Do not ask for style changes to production code (names, layout, comments) unless they break a rule
 of `AGENTS.md`. Do not repeat a finding: one finding per problem, at the place where it is fixed.
-If you are not sure something is a defect, leave it out.
+If you are not sure something is a defect, leave it out: a finding you cannot back with a concrete
+input or sequence of events is a guess.
 
 ## What you may run
 

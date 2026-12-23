@@ -30,7 +30,10 @@ import { logError } from './lib/log.mjs';
 import { containsKey, redact, fence } from './lib/text.mjs';
 import { publicTokens } from './lib/public-tokens.mjs';
 
-export const CATEGORIES = ['spec', 'bug', 'test-missing', 'test-unclear', 'test-useless', 'scope', 'check'];
+export const CATEGORIES = ['spec', 'bug', 'design', 'test-missing', 'test-unclear', 'test-useless', 'scope', 'check'];
+// Findings the implementer cannot act on: defects of the specs or the design, which it may not
+// change. They are marked for a person.
+const FOR_A_PERSON = new Set(['design']);
 const VERDICTS = ['approve', 'request_changes'];
 const MAX_FINDINGS = 30;
 const MAX_FIELD_CHARS = 2000;
@@ -151,7 +154,8 @@ export function renderFinding(finding, safe, withPlace) {
   if (finding.requirement) lines.push(`Requirement: ${finding.requirement}`);
   lines.push(`Problem: ${finding.problem}`);
   if (finding.fix) lines.push(`Fix: ${finding.fix}`);
-  return `**${finding.category}**\n\n${fence(safe(lines.join('\n')))}`;
+  const title = FOR_A_PERSON.has(finding.category) ? `**${finding.category}** (for a person: the specs or the design)` : `**${finding.category}**`;
+  return `${title}\n\n${fence(safe(lines.join('\n')))}`;
 }
 
 const VERDICT_TITLES = { approve: 'APPROVE', request_changes: 'REQUEST CHANGES' };

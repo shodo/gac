@@ -224,3 +224,17 @@ test('buildReview asks for changes when the recorded outcome failed, whatever th
   assert.equal(verdict, 'request_changes');
   assert.match(body, /failed \(exit 1\)/);
 });
+
+// The implementer may not change the specs: a design finding must say it is for a person.
+test('buildReview marks design findings for a person', () => {
+  // Setup
+  const review = {
+    checks: PASSED,
+    message: message({ verdict: 'request_changes', summary: 's', findings: [finding({ category: 'design', path: 'openspec/changes/add-x/design.md', line: 4 })] }),
+  };
+  // SUT
+  const { body, verdict } = build(review);
+  // Assert
+  assert.equal(verdict, 'request_changes');
+  assert.match(body, /\*\*design\*\* \(for a person: the specs or the design\)/);
+});
