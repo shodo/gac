@@ -41,17 +41,17 @@ the what-and-why comment and `// Setup`, `// SUT`, `// Assert` sections. Commit 
 
 ## 3. Persistence
 
-- [ ] 3.1 Add `migrations/00003_create_resource_attributes.sql` (design D6); add adapter tests in
+- [x] 3.1 Add `migrations/00003_create_resource_attributes.sql` (design D6); add adapter tests in
   `internal/authz/infra/postgres/resource_attributes_schema_db_test.go` for "Database refuses an
   invalid name", "Database refuses a kind that does not match the value", "Database refuses a
   duplicate name" and "Database refuses an attribute without a resource", writing rows with SQL;
   `go vet -tags servicetest ./service-tests/... ./internal/authz/infra/...` passes; `make check`
   passes
-- [ ] 3.2 Add `internal/authz/infra/postgres/resource_attributes_repository.go` with
+- [x] 3.2 Add `internal/authz/infra/postgres/resource_attributes_repository.go` with
   `NewResourceAttributesRepository`, `Get` and `Update` and the queries of design D7, with the
   compile-time check against the port; verify with unit tests (unused pool, no tag) that `Get` and
   `Update` with a zero URN fail wrapping `ErrInvalidResourceURN`; `make check` passes
-- [ ] 3.3 Add adapter tests in `resource_attributes_repository_db_test.go` for "New resource has no
+- [x] 3.3 Add adapter tests in `resource_attributes_repository_db_test.go` for "New resource has no
   attributes", "Attributes of an unknown resource are not found", "Changing the attributes of an
   unknown resource is not found", a set-then-get round trip of every kind, an error returned by
   `change` writing nothing and reaching the caller unchanged (`errors.Is`), "Concurrent changes to
