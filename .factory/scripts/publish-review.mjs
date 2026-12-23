@@ -1,7 +1,8 @@
 // Publishes the reviewer's review on the change's pull request, for factory-review.yml.
 //
 // Usage: node publish-review.mjs, from the root of a fresh checkout of the reviewed commit, with:
-//   REVIEW_DIR  the review artifacts: reviewer-report-<pass>/review.json for each pass (PASSES),
+//   REVIEW_PASSES the passes that ran, a JSON list chosen by review-passes.mjs
+//   REVIEW_DIR  the review artifacts: reviewer-report-<pass>/review.json for each pass that ran,
 //               from collect-review.mjs
 //   PR          the pull request number
 //   COMMIT      the commit the reviewer reviewed (the pull request's head when the run started)
@@ -30,6 +31,7 @@ import { pathToFileURL } from 'node:url';
 import { git, nulList } from './lib/git.mjs';
 import { logError } from './lib/log.mjs';
 import { containsKey, redact, fence, wrap } from './lib/text.mjs';
+import { PASSES, PASS_TITLES, isTestFile, layerOf, knownPasses } from './lib/review-passes.mjs';
 import { publicTokens } from './lib/public-tokens.mjs';
 
 export const CATEGORIES = ['spec', 'bug', 'design', 'test-missing', 'test-unclear', 'test-useless', 'scope', 'check'];
@@ -188,22 +190,15 @@ export function applyOutcomes(checks, outcomes) {
   });
 }
 
-// The focused passes of a review, each run by its own agent with its own part of the prompt
-// (.factory/prompts/reviewer-passes/<pass>.md), in this order in the review.
-export const PASSES = ['spec', 'code', 'concurrency', 'tests'];
-const PASS_TITLES = { spec: 'specs and design', code: 'code', concurrency: 'concurrency and data integrity', tests: 'tests' };
+export { PASSES, isTestFile };
 
-export function isTestFile(path) {
-  return path.endsWith('_test.go') || path.startsWith('service-tests/');
-}
-
-// The files a pass must read in full: the production files for the code pass, the test files for
-// the tests pass. null for the passes that read what they need (specs, concurrency): no coverage.
+// The files a pass must read in full: the production files of its layer for a layer pass, the test
+// files for the tests pass. null for the passes that read what they need (specs, concurrency).
 export function filesForPass(pass, changedFiles) {
   const files = filesToRead(changedFiles);
-  if (pass === 'code') return files.filter((path) => !isTestFile(path));
   if (pass === 'tests') return files.filter(isTestFile);
-  return null;
+  if (['spec', 'concurrency'].includes(pass)) return null;
+  return files.filter((path) => layerOf(path) === pass);
 }
 
 // The findings of every usable pass, each marked with its pass, without the duplicates two passes
@@ -211,7 +206,7 @@ export function filesForPass(pass, changedFiles) {
 export function mergeFindings(parsedByPass) {
   const seen = new Set();
   const merged = [];
-  for (const pass of PASSES) {
+  for (const pass of knownPasses(Object.keys(parsedByPass))) {
     const parsed = parsedByPass[pass];
     if (!parsed || parsed.error) continue;
     for (const finding of parsed.findings) {
@@ -224,10 +219,11 @@ export function mergeFindings(parsedByPass) {
   return merged;
 }
 
-// Each pass's review.json parsed: { <pass>: parsed }, a missing pass as a pass without result.
-export function parsePasses(reviews) {
+// Each pass's review.json parsed: { <pass>: parsed } for the passes that ran (`passes`), a missing
+// one as a pass without result.
+export function parsePasses(reviews, passes) {
   const parsedByPass = {};
-  for (const pass of PASSES) {
+  for (const pass of knownPasses(passes)) {
     const review = reviews[pass];
     parsedByPass[pass] = review ? parseReview(typeof review.message === 'string' ? review.message : '') : { error: 'the pass left no result' };
   }
@@ -320,13 +316,15 @@ const money = (value) => (typeof value === 'number' && Number.isFinite(value) ? 
 
 // The review to post, from the review.json of each pass (`reviews`, by pass name; a pass with no
 // file is missing): { body, comments, verdict }.
-export function buildReview({ reviews, verification, outcomes, commentable, changedFiles = [...commentable.keys()], key = '', keep = new Set(), change, model, runUrl }) {
+export function buildReview({ reviews, passes, verification, outcomes, commentable, changedFiles = [...commentable.keys()], key = '', keep = new Set(), change, model, runUrl }) {
   const safe = (text) => (containsKey(text, key) ? LEFT_OUT : redact(text, keep));
-  const parsedByPass = parsePasses(reviews);
+  // The passes that ran; with none given, a review that can never approve.
+  const ran = knownPasses(passes);
+  const parsedByPass = parsePasses(reviews, ran);
   // Every pass carries the same check logs: for each check, the first pass that has a log for it.
   const logs = [];
   for (const name of Object.keys(CHECK_TITLES)) {
-    const found = PASSES.map((pass) => reviews[pass]?.checks)
+    const found = ran.map((pass) => reviews[pass]?.checks)
       .filter(Array.isArray)
       .map((checks) => checks.find((c) => c && c.name === name && typeof c.log === 'string' && c.log !== ''))
       .find(Boolean);
@@ -338,7 +336,7 @@ export function buildReview({ reviews, verification, outcomes, commentable, chan
   // The verification pass, when it ran: its verdicts refer to the merged findings by position.
   const checked = verification ? parseVerdicts(typeof verification.message === 'string' ? verification.message : '', merged.length) : null;
   const { kept: findings, rejected } = applyVerdicts(merged, checked?.verdicts);
-  const verdict = decideVerdict(PASSES.map((pass) => parsedByPass[pass]), failed, findings);
+  const verdict = decideVerdict(ran.map((pass) => parsedByPass[pass]), failed, findings);
 
   const comments = [];
   const elsewhere = [];
@@ -354,7 +352,7 @@ export function buildReview({ reviews, verification, outcomes, commentable, chan
   let totalCost = 0;
   const passRows = [];
   const missingByPass = {};
-  for (const pass of PASSES) {
+  for (const pass of ran) {
     const review = reviews[pass] ?? {};
     const parsed = parsedByPass[pass];
     const steps = Number.isInteger(review.steps) ? review.steps : null;
@@ -393,7 +391,7 @@ export function buildReview({ reviews, verification, outcomes, commentable, chan
       : 'Not verified.',
     '',
   ];
-  for (const pass of PASSES) {
+  for (const pass of ran) {
     const parsed = parsedByPass[pass];
     parts.push(`**${PASS_TITLES[pass]}**`, '');
     if (parsed.error) {
@@ -452,8 +450,15 @@ async function main() {
   // One directory per pass, named after its artifact (reviewer-report-<pass>). The workflow posts
   // only when every pass succeeded; a missing or unreadable file still counts as a pass without
   // result, so that the review can never read as an approval.
+  // The passes the setup job chose (REVIEW_PASSES, a JSON list); only known names are kept.
+  let passes = [];
+  try {
+    passes = knownPasses(JSON.parse(env.REVIEW_PASSES ?? '[]'));
+  } catch {
+    passes = [];
+  }
   const reviews = {};
-  for (const pass of PASSES) {
+  for (const pass of passes) {
     const file = `${env.REVIEW_DIR}/reviewer-report-${pass}/review.json`;
     try {
       const review = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
@@ -477,6 +482,7 @@ async function main() {
   const changedFiles = nulList(git(['diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', env.BASE, env.COMMIT]));
   const { body, comments, verdict } = buildReview({
     reviews,
+    passes,
     verification: verification ?? { message: '' },
     outcomes: { 'make-check': env.MAKE_CHECK_OUTCOME, 'service-test': env.SERVICE_TEST_OUTCOME },
     commentable: commentableLines(diff),

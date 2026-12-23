@@ -13,11 +13,12 @@
 import { readFileSync, writeFileSync, appendFileSync, existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { logError } from './lib/log.mjs';
-import { PASSES, parsePasses, mergeFindings } from './publish-review.mjs';
+import { parsePasses, mergeFindings } from './publish-review.mjs';
+import { knownPasses } from './lib/review-passes.mjs';
 
-export function readPassReviews(dir) {
+export function readPassReviews(dir, passes) {
   const reviews = {};
-  for (const pass of PASSES) {
+  for (const pass of knownPasses(passes)) {
     const file = `${dir}/reviewer-report-${pass}/review.json`;
     try {
       const review = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
@@ -30,8 +31,8 @@ export function readPassReviews(dir) {
 }
 
 // The findings as the verification agent sees them, numbered.
-export function numberedFindings(reviews) {
-  return mergeFindings(parsePasses(reviews)).map((finding, index) => ({ id: index + 1, ...finding }));
+export function numberedFindings(reviews, passes) {
+  return mergeFindings(parsePasses(reviews, passes)).map((finding, index) => ({ id: index + 1, ...finding }));
 }
 
 function main() {
@@ -40,7 +41,14 @@ function main() {
     logError('usage: prepare-verification.mjs <review-dir> <findings.json>');
     process.exit(2);
   }
-  const findings = numberedFindings(readPassReviews(dir));
+  // The passes the setup job chose (REVIEW_PASSES, a JSON list), as publish-review.mjs reads them.
+  let passes = [];
+  try {
+    passes = knownPasses(JSON.parse(process.env.REVIEW_PASSES ?? '[]'));
+  } catch {
+    passes = [];
+  }
+  const findings = numberedFindings(readPassReviews(dir, passes), passes);
   writeFileSync(out, `${JSON.stringify(findings, null, 2)}\n`);
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `count=${findings.length}\n`);
   console.log(`${findings.length} findings to verify`);

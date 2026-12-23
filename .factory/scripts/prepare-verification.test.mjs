@@ -19,7 +19,7 @@ test('numberedFindings numbers the merged findings in pass order, duplicates dro
     concurrency: { message: message({ verdict: 'request_changes', findings: [finding('dup', { category: 'test-useless', path: 'a_test.go', line: 3 })] }) },
   };
   // SUT
-  const numbered = numberedFindings(reviews);
+  const numbered = numberedFindings(reviews, ['code', 'concurrency', 'tests']);
   // Assert
   assert.deepEqual(numbered.map((f) => [f.id, f.pass, f.problem]), [[1, 'code', 'c'], [2, 'concurrency', 'dup']]);
 });
@@ -33,7 +33,7 @@ test('readPassReviews reads each pass directory and skips unreadable files', (t)
   mkdirSync(join(dir, 'reviewer-report-tests'));
   writeFileSync(join(dir, 'reviewer-report-tests', 'review.json'), 'not json');
   // SUT
-  const reviews = readPassReviews(dir);
+  const reviews = readPassReviews(dir, ['code', 'tests']);
   // Assert
   assert.deepEqual(Object.keys(reviews), ['code']);
 });
