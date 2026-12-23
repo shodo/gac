@@ -437,3 +437,16 @@ test('buildReview says when the verification gave no usable result', () => {
   // Assert
   assert.match(body, /Verification gave no usable result/);
 });
+
+// Verification clears only findings it saw: a malformed finding or an unexplained request_changes
+// still asks for changes.
+test('decideVerdict keeps request_changes for dropped or unexplained findings', () => {
+  // Setup
+  const clean = { verdict: 'approve', findings: [], dropped: 0 };
+  const dropped = { verdict: 'approve', findings: [], dropped: 1 };
+  const unexplained = { verdict: 'request_changes', findings: [], dropped: 0 };
+  // SUT and Assert
+  assert.equal(decideVerdict([clean, dropped], [], []), 'request_changes');
+  assert.equal(decideVerdict([clean, unexplained], [], []), 'request_changes');
+  assert.equal(decideVerdict([clean, { verdict: 'request_changes', findings: [{ severity: 'minor' }], dropped: 0 }], [], [{ severity: 'minor' }]), 'approve');
+});

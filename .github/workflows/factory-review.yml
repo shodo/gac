@@ -30,7 +30,7 @@
 #
 #   verify        One more agent, on a fresh runner that runs no code of the branch, checks every
 #                 finding of the passes against the code and against the sources of the libraries
-#                 it relies on (vendored modules, Go's standard library), and marks it confirmed,
+#                 it relies on (Go's module cache, Go's standard library), and marks it confirmed,
 #                 reframed (a smaller real problem) or rejected, blocking or minor
 #                 (.factory/prompts/reviewer-verify.md).
 #
@@ -367,16 +367,16 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      # The sources the verifier reads to check what a library does: the modules the code uses
-      # (go mod vendor downloads them and runs none of their code) and Go's standard library, both
-      # inside the workspace, where the agent can read. Neither may hold agent configuration.
-      - name: Put the library sources where the agent can read them
+      # The sources the verifier reads to check what a library does: the modules the code uses, in
+      # Go's module cache (go mod download fetches them, checked against go.sum, and runs none of
+      # their code), and Go's standard library, from the toolchain set up above. Both are outside
+      # the checkout, so nothing the branch tracks can pose as a library, and OpenCode loads no
+      # configuration from them.
+      - name: Download the library sources
         run: |
-          go mod vendor
-          mkdir -p .factory-deps/go
-          cp -R "$(go env GOROOT)/src" .factory-deps/go/src
-          found="$(find vendor .factory-deps \( -name opencode.json -o -name opencode.jsonc -o -name .opencode -o -name .claude \) -print -quit)"
-          if [ -n "$found" ]; then echo "::error::agent configuration in the library sources"; exit 1; fi
+          go mod download
+          echo "GOMODCACHE_DIR=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
+          echo "GOROOT_SRC_DIR=$(go env GOROOT)/src" >> "$GITHUB_ENV"
 
       - name: Download the reviews
         uses: actions/download-artifact@v8
@@ -407,7 +407,7 @@ jobs:
           chmod 444 "$HOME/.config/opencode/opencode.jsonc"
           git show "$GITHUB_SHA:.factory/prompts/reviewer-verify.md" \
             | sed -e "s/\${CHANGE}/$CHANGE/g" -e "s/\${BASE}/$BASE/g" \
-                  -e "s|\${FINDINGS}|$RUNNER_TEMP/findings.json|g" -e "s|\${GOROOT_SRC}|.factory-deps/go/src|g" \
+                  -e "s|\${FINDINGS}|$RUNNER_TEMP/findings.json|g" -e "s|\${GOROOT_SRC}|$GOROOT_SRC_DIR|g" -e "s|\${GOMODCACHE}|$GOMODCACHE_DIR|g" \
             > "$RUNNER_TEMP/prompt.md"
           echo "::group::effective config"
           opencode debug config || true

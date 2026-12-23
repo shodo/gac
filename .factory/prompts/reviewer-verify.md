@@ -19,7 +19,10 @@ For each finding:
 1. Read the code it points at, in full, and the code it depends on.
 2. When the problem depends on what a library does (Go's standard library, pgx, PostgreSQL), check
    it: the sources of the Go standard library are in `${GOROOT_SRC}/`, the sources of every module
-   the code uses are in `vendor/`. Read the function and its documentation; do not rely on memory.
+   the code uses are in `${GOMODCACHE}/`, one directory per module and version as `go.mod` names
+   them (for example `${GOMODCACHE}/github.com/jackc/pgx/v5@v5.13.0/`; an upper-case letter in the
+   path is written `!` plus the lower-case letter). Read the function and its documentation; do not
+   rely on memory.
 3. Follow the input or the sequence of events the finding names, step by step. Does it happen?
 4. Decide:
    - **confirmed**: the problem is real as written;

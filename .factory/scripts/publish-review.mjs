@@ -279,12 +279,15 @@ export function applyVerdicts(findings, verdicts) {
 }
 
 // The verdict that counts: a failed check always asks for changes, and so does any blocking finding
-// left after verification. Approve when every pass gave a usable review and only minor findings,
-// or none, are left; null when some pass gave none and nothing blocking was found (incomplete).
+// left after verification. So does a pass that left out malformed findings, or asked for changes
+// without a finding to say why: nothing was verified there, so verification cannot clear it.
+// Approve when every pass gave a usable review and only minor findings, or none, are left; null
+// when some pass gave none and nothing else asks for changes (incomplete).
 export function decideVerdict(parsedList, failed, kept = parsedList.flatMap((p) => p.findings ?? [])) {
   if (failed.length > 0) return 'request_changes';
   if (kept.some((f) => f.severity !== 'minor')) return 'request_changes';
   const usable = parsedList.filter((p) => !p.error);
+  if (usable.some((p) => p.dropped > 0 || (p.verdict === 'request_changes' && p.findings.length === 0))) return 'request_changes';
   return usable.length === parsedList.length && usable.length > 0 ? 'approve' : null;
 }
 
