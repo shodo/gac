@@ -28,6 +28,12 @@
 #                 with the reviewer prompt, and uploads its final message and cost
 #                 (collect-review.mjs).
 #
+#   verify        One more agent, on a fresh runner that runs no code of the branch, checks every
+#                 finding of the passes against the code and against the sources of the libraries
+#                 it relies on (vendored modules, Go's standard library), and marks it confirmed,
+#                 reframed (a smaller real problem) or rejected, blocking or minor
+#                 (.factory/prompts/reviewer-verify.md).
+#
 #   publish       Fresh checkout, no code of the branch run. Validates each pass's review, merges
 #                 their findings into one review, makes
 #                 the verdict request_changes when a check failed, and posts it on the pull request
@@ -314,14 +320,136 @@ jobs:
           path: ${{ runner.temp }}/review/
           retention-days: 1
 
+  verify:
+    needs: [setup, review]
+    # Only when every pass succeeded, for the reason given on publish.
+    if: ${{ !cancelled() && needs.review.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CHANGE: ${{ needs.setup.outputs.change }}
+      COMMIT: ${{ needs.setup.outputs.commit }}
+      PASS: verify
+      # go.mod could name another toolchain: never download and run it.
+      GOTOOLCHAIN: local
+    steps:
+      - name: Checkout the head commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # No code of the branch runs in this job, so the factory scripts can be taken from main once.
+      - name: Take the factory scripts from main
+        run: |
+          mkdir -p "$RUNNER_TEMP/factory" "$RUNNER_TEMP/checks"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$RUNNER_TEMP/factory"
+          echo "SCRIPTS=$RUNNER_TEMP/factory/.factory/scripts" >> "$GITHUB_ENV"
+          echo "BASE=$(git merge-base origin/main HEAD)" >> "$GITHUB_ENV"
+
+      - name: Check that the branch holds no agent configuration
+        run: node "$SCRIPTS/check-agent-config.mjs"
+
+      - name: List the public words of the branch
+        run: node "$SCRIPTS/write-public-tokens.mjs" "$RUNNER_TEMP/public-tokens.txt"
+
+      - name: Go-setup
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # The sources the verifier reads to check what a library does: the modules the code uses
+      # (go mod vendor downloads them and runs none of their code) and Go's standard library, both
+      # inside the workspace, where the agent can read. Neither may hold agent configuration.
+      - name: Put the library sources where the agent can read them
+        run: |
+          go mod vendor
+          mkdir -p .factory-deps/go
+          cp -R "$(go env GOROOT)/src" .factory-deps/go/src
+          found="$(find vendor .factory-deps \( -name opencode.json -o -name opencode.jsonc -o -name .opencode -o -name .claude \) -print -quit)"
+          if [ -n "$found" ]; then echo "::error::agent configuration in the library sources"; exit 1; fi
+
+      - name: Download the reviews
+        uses: actions/download-artifact@v8
+        with:
+          pattern: reviewer-report-*
+          path: ${{ runner.temp }}/review
+
+      - name: Number the findings
+        id: findings
+        run: node "$SCRIPTS/prepare-verification.mjs" "$RUNNER_TEMP/review" "$RUNNER_TEMP/findings.json"
+
+      - name: Install OpenCode
+        if: steps.findings.outputs.count != '0'
+        run: npm install --global "@opencode/cli@${OPENCODE_VERSION}"
+
+      - name: Load the model catalog
+        if: steps.findings.outputs.count != '0'
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: node "$SCRIPTS/load-model-catalog.mjs"
+
+      - name: Prepare the agent
+        if: steps.findings.outputs.count != '0'
+        run: |
+          # The reviewer's read-only permissions, and the verifier prompt, from main.
+          mkdir -p "$HOME/.config/opencode"
+          git show "$GITHUB_SHA:.factory/opencode/reviewer.jsonc" > "$HOME/.config/opencode/opencode.jsonc"
+          chmod 444 "$HOME/.config/opencode/opencode.jsonc"
+          git show "$GITHUB_SHA:.factory/prompts/reviewer-verify.md" \
+            | sed -e "s/\${CHANGE}/$CHANGE/g" -e "s/\${BASE}/$BASE/g" \
+                  -e "s|\${FINDINGS}|$RUNNER_TEMP/findings.json|g" -e "s|\${GOROOT_SRC}|.factory-deps/go/src|g" \
+            > "$RUNNER_TEMP/prompt.md"
+          echo "::group::effective config"
+          opencode debug config || true
+          echo "::endgroup::"
+
+      - name: Run the verifier
+        if: steps.findings.outputs.count != '0'
+        continue-on-error: true
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          timeout 30m opencode run --auto --archived --format json --model "$MODEL" \
+            --title "verify $CHANGE" "$(cat "$RUNNER_TEMP/prompt.md")" \
+            > "$RUNNER_TEMP/events.jsonl"
+
+      - name: Collect the verification
+        if: steps.findings.outputs.count != '0'
+        env:
+          SECRET: ${{ secrets.OPENCODE_API_KEY }}
+        run: node "$SCRIPTS/collect-review.mjs" "$RUNNER_TEMP/events.jsonl" "$RUNNER_TEMP/checks" "$RUNNER_TEMP/public-tokens.txt" "$RUNNER_TEMP/verify"
+
+      - name: Nothing to verify
+        if: steps.findings.outputs.count == '0'
+        run: |
+          mkdir -p "$RUNNER_TEMP/verify"
+          printf '%s\n' '{"steps":0,"cost_usd":0,"message":"```json\n{\"verdicts\":[]}\n```"}' > "$RUNNER_TEMP/verify/review.json"
+
+      - name: Upload the verification
+        uses: actions/upload-artifact@v7
+        with:
+          name: verifier-report
+          path: ${{ runner.temp }}/verify/
+          retention-days: 1
+
   publish:
-    needs: [setup, make-check, service-test, review]
-    # Only when every pass succeeded. The artifacts are found by name, and the check jobs, which
+    needs: [setup, make-check, service-test, review, verify]
+    # Only when every pass and the verification succeeded. The artifacts are found by name, and the check jobs, which
     # run the branch's code, run before the passes in the same workflow run: code that uploaded an
     # artifact named after a pass would make that pass's own upload fail. Then nothing is posted,
     # rather than a review built on that artifact. A pass that fails (an agent that errs or times
     # out) also posts nothing: see the run.
-    if: ${{ !cancelled() && needs.review.result == 'success' }}
+    if: ${{ !cancelled() && needs.review.result == 'success' && needs.verify.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -357,6 +485,12 @@ jobs:
         with:
           pattern: reviewer-report-*
           path: ${{ runner.temp }}/review
+
+      - name: Download the verification
+        uses: actions/download-artifact@v8
+        with:
+          name: verifier-report
+          path: ${{ runner.temp }}/review/verifier-report
 
       - name: Post the review
         env:

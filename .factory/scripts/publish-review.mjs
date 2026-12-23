@@ -29,7 +29,7 @@ import { readFileSync, appendFileSync, existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { git, nulList } from './lib/git.mjs';
 import { logError } from './lib/log.mjs';
-import { containsKey, redact, fence } from './lib/text.mjs';
+import { containsKey, redact, fence, wrap } from './lib/text.mjs';
 import { publicTokens } from './lib/public-tokens.mjs';
 
 export const CATEGORIES = ['spec', 'bug', 'design', 'test-missing', 'test-unclear', 'test-useless', 'scope', 'check'];
@@ -37,6 +37,8 @@ export const CATEGORIES = ['spec', 'bug', 'design', 'test-missing', 'test-unclea
 // change. They are marked for a person.
 const FOR_A_PERSON = new Set(['design']);
 const VERDICTS = ['approve', 'request_changes'];
+export const SEVERITIES = ['blocking', 'minor'];
+export const OUTCOMES = ['confirmed', 'reframed', 'rejected'];
 const MAX_FINDINGS = 30;
 const MAX_EXAMINED = 500;
 const MAX_UNEXAMINED_SHOWN = 30;
@@ -83,7 +85,13 @@ export function parseReview(message) {
       dropped += 1;
       continue;
     }
-    const finding = { category: f.category, requirement: str(f.requirement), problem: str(f.problem), fix: str(f.fix) };
+    const finding = {
+      category: f.category,
+      severity: SEVERITIES.includes(f.severity) ? f.severity : 'blocking',
+      requirement: str(f.requirement),
+      problem: str(f.problem),
+      fix: str(f.fix),
+    };
     if (f.path !== undefined && f.path !== null && f.path !== '') {
       if (!validPath(f.path)) { dropped += 1; continue; }
       finding.path = f.path;
@@ -216,13 +224,67 @@ export function mergeFindings(parsedByPass) {
   return merged;
 }
 
-// The verdict that counts: a failed check always asks for changes, and so does any finding or any
-// pass that asked for changes. Approve only when every pass gave a usable review with no finding;
-// null when some pass gave none and the others found nothing (the review is incomplete).
-export function decideVerdict(parsedList, failed) {
+// Each pass's review.json parsed: { <pass>: parsed }, a missing pass as a pass without result.
+export function parsePasses(reviews) {
+  const parsedByPass = {};
+  for (const pass of PASSES) {
+    const review = reviews[pass];
+    parsedByPass[pass] = review ? parseReview(typeof review.message === 'string' ? review.message : '') : { error: 'the pass left no result' };
+  }
+  return parsedByPass;
+}
+
+// The verification agent's verdicts, validated against the merged findings it was given (ids 1 to
+// `count`, in mergeFindings order): { verdicts: Map<id, verdict> } or { error }. A verdict with an
+// unknown id, outcome or severity is dropped; a reframed finding without a new problem is kept as
+// confirmed. A finding with no verdict stays as the pass reported it.
+export function parseVerdicts(message, count) {
+  const { review, error } = extractJson(message);
+  if (error) return { error };
+  if (!Array.isArray(review.verdicts)) return { error: 'the final message has no verdicts list' };
+  const verdicts = new Map();
+  for (const v of review.verdicts.slice(0, MAX_FINDINGS * 4)) {
+    if (v === null || typeof v !== 'object' || !Number.isInteger(v.id) || v.id < 1 || v.id > count) continue;
+    if (!OUTCOMES.includes(v.outcome) || verdicts.has(v.id)) continue;
+    const outcome = v.outcome === 'reframed' && str(v.problem) === '' ? 'confirmed' : v.outcome;
+    verdicts.set(v.id, {
+      outcome,
+      severity: SEVERITIES.includes(v.severity) ? v.severity : null,
+      reason: str(v.reason),
+      problem: str(v.problem),
+      fix: str(v.fix),
+    });
+  }
+  return { verdicts };
+}
+
+// The findings after verification: { kept, rejected }. A rejected finding leaves the list with the
+// reason; a reframed one takes the new problem, fix and severity; a confirmed one may get a severity.
+export function applyVerdicts(findings, verdicts) {
+  const kept = [];
+  const rejected = [];
+  findings.forEach((finding, index) => {
+    const v = verdicts?.get(index + 1);
+    if (!v) { kept.push(finding); return; }
+    if (v.outcome === 'rejected') { rejected.push({ ...finding, reason: v.reason }); return; }
+    const updated = { ...finding, verified: v.outcome, reason: v.reason };
+    if (v.severity) updated.severity = v.severity;
+    if (v.outcome === 'reframed') {
+      updated.problem = v.problem;
+      if (v.fix) updated.fix = v.fix;
+    }
+    kept.push(updated);
+  });
+  return { kept, rejected };
+}
+
+// The verdict that counts: a failed check always asks for changes, and so does any blocking finding
+// left after verification. Approve when every pass gave a usable review and only minor findings,
+// or none, are left; null when some pass gave none and nothing blocking was found (incomplete).
+export function decideVerdict(parsedList, failed, kept = parsedList.flatMap((p) => p.findings ?? [])) {
   if (failed.length > 0) return 'request_changes';
+  if (kept.some((f) => f.severity !== 'minor')) return 'request_changes';
   const usable = parsedList.filter((p) => !p.error);
-  if (usable.some((p) => p.findings.length > 0 || p.verdict === 'request_changes')) return 'request_changes';
   return usable.length === parsedList.length && usable.length > 0 ? 'approve' : null;
 }
 
@@ -233,23 +295,31 @@ export function renderFinding(finding, safe, withPlace) {
   if (finding.requirement) lines.push(`Requirement: ${finding.requirement}`);
   lines.push(`Problem: ${finding.problem}`);
   if (finding.fix) lines.push(`Fix: ${finding.fix}`);
+  if (finding.verified === 'reframed' && finding.reason) lines.push(`Reframed by verification: ${finding.reason}`);
   const pass = finding.pass ? ` · ${PASS_TITLES[finding.pass]} pass` : '';
   const person = FOR_A_PERSON.has(finding.category) ? ' (for a person: the specs or the design)' : '';
-  return `**${finding.category}**${person}${pass}\n\n${fence(safe(lines.join('\n')))}`;
+  const severity = finding.severity === 'minor' ? ' · minor' : '';
+  const verified = finding.verified ? ` · ${finding.verified}` : '';
+  return `**${finding.category}**${person}${severity}${pass}${verified}\n\n${fence(wrap(safe(lines.join('\n'))))}`;
 }
 
 const VERDICT_TITLES = { approve: 'APPROVE', request_changes: 'REQUEST CHANGES' };
+
+// A rejected finding, for the collapsed section of the review: what the pass said and why the
+// verification rejected it. Agent text only inside the code block.
+function renderRejected(finding, safe) {
+  const lines = [];
+  if (finding.path) lines.push(`Where: ${finding.path}${finding.line ? `:${finding.line}` : ''}`);
+  lines.push(`Problem: ${finding.problem}`, `Rejected because: ${finding.reason || '(no reason given)'}`);
+  return `**${finding.category}** · ${PASS_TITLES[finding.pass]} pass\n\n${fence(wrap(safe(lines.join('\n'))))}`;
+}
 const money = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 
 // The review to post, from the review.json of each pass (`reviews`, by pass name; a pass with no
 // file is missing): { body, comments, verdict }.
-export function buildReview({ reviews, outcomes, commentable, changedFiles = [...commentable.keys()], key = '', keep = new Set(), change, model, runUrl }) {
+export function buildReview({ reviews, verification, outcomes, commentable, changedFiles = [...commentable.keys()], key = '', keep = new Set(), change, model, runUrl }) {
   const safe = (text) => (containsKey(text, key) ? LEFT_OUT : redact(text, keep));
-  const parsedByPass = {};
-  for (const pass of PASSES) {
-    const review = reviews[pass];
-    parsedByPass[pass] = review ? parseReview(typeof review.message === 'string' ? review.message : '') : { error: 'the pass left no result' };
-  }
+  const parsedByPass = parsePasses(reviews);
   // Every pass carries the same check logs: for each check, the first pass that has a log for it.
   const logs = [];
   for (const name of Object.keys(CHECK_TITLES)) {
@@ -261,8 +331,11 @@ export function buildReview({ reviews, outcomes, commentable, changedFiles = [..
   }
   const checks = applyOutcomes(logs, outcomes);
   const failed = failedChecks(checks);
-  const verdict = decideVerdict(PASSES.map((pass) => parsedByPass[pass]), failed);
-  const findings = mergeFindings(parsedByPass);
+  const merged = mergeFindings(parsedByPass);
+  // The verification pass, when it ran: its verdicts refer to the merged findings by position.
+  const checked = verification ? parseVerdicts(typeof verification.message === 'string' ? verification.message : '', merged.length) : null;
+  const { kept: findings, rejected } = applyVerdicts(merged, checked?.verdicts);
+  const verdict = decideVerdict(PASSES.map((pass) => parsedByPass[pass]), failed, findings);
 
   const comments = [];
   const elsewhere = [];
@@ -309,7 +382,12 @@ export function buildReview({ reviews, outcomes, commentable, changedFiles = [..
     '| Pass | Agent steps | Cost | Findings | Files read in full |',
     '|---|---|---|---|---|',
     ...passRows,
-    `| **total** | ${totalSteps} | $${totalCost.toFixed(4)} | ${findings.length} | |`,
+    ...(verification ? [`| verification | ${Number.isInteger(verification.steps) ? verification.steps : '-'} | ${money(verification.cost_usd) === null ? '-' : `$${money(verification.cost_usd).toFixed(4)}`} | ${checked.error ? 'no result' : `${rejected.length} rejected`} | |`] : []),
+    `| **total** | ${totalSteps + (Number.isInteger(verification?.steps) ? verification.steps : 0)} | $${(totalCost + (money(verification?.cost_usd) ?? 0)).toFixed(4)} | ${findings.length} | |`,
+    '',
+    verification
+      ? (checked.error ? `Verification gave no usable result (${checked.error}): the findings below are not verified.` : `Verification: ${findings.filter((f) => f.verified === 'confirmed').length} confirmed, ${findings.filter((f) => f.verified === 'reframed').length} reframed, ${rejected.length} rejected, ${findings.filter((f) => !f.verified).length} without a verdict. ${findings.filter((f) => f.severity === 'minor').length} of the findings left are minor.`)
+      : 'Not verified.',
     '',
   ];
   for (const pass of PASSES) {
@@ -319,7 +397,7 @@ export function buildReview({ reviews, outcomes, commentable, changedFiles = [..
       parts.push(`No usable result: ${parsed.error}. See the run's job summary.`, '');
       continue;
     }
-    parts.push(fence(safe(parsed.summary || '(no summary)')), '');
+    parts.push(fence(wrap(safe(parsed.summary || '(no summary)'))), '');
     if (parsed.dropped > 0) parts.push(`${parsed.dropped} malformed finding(s) left out.`, '');
     const missing = missingByPass[pass] ?? [];
     if (missing.length > 0) {
@@ -333,6 +411,9 @@ export function buildReview({ reviews, outcomes, commentable, changedFiles = [..
     parts.push(`**\`${CHECK_TITLES[check.name]}\` failed**: the end of its log`, '', fence(safe(check.log || '(no output)')), '');
   }
   if (elsewhere.length > 0) parts.push('**Findings not on a line of the diff**', '', ...elsewhere.flatMap((f) => [f, '']));
+  if (rejected.length > 0) {
+    parts.push('<details><summary>Findings rejected by verification</summary>', '', ...rejected.flatMap((f) => [renderRejected(f, safe), '']), '</details>', '');
+  }
   let body = parts.join('\n');
   if (body.length > MAX_BODY_CHARS) body = `${body.slice(0, MAX_BODY_CHARS)}\n\n[... cut ...]`;
   return { body, comments, verdict };
@@ -378,12 +459,22 @@ async function main() {
       // unreadable: a pass without result
     }
   }
+  // The verification pass (verifier-report/review.json); the workflow posts only when it succeeded.
+  let verification;
+  try {
+    const file = `${env.REVIEW_DIR}/verifier-report/review.json`;
+    const value = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) verification = value;
+  } catch {
+    verification = undefined;
+  }
   const diff = git(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', env.BASE, env.COMMIT]);
   // NUL-separated, so that no name is quoted or split; added and modified files, renames as
   // their new name, deletions left out.
   const changedFiles = nulList(git(['diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', env.BASE, env.COMMIT]));
   const { body, comments, verdict } = buildReview({
     reviews,
+    verification: verification ?? { message: '' },
     outcomes: { 'make-check': env.MAKE_CHECK_OUTCOME, 'service-test': env.SERVICE_TEST_OUTCOME },
     commentable: commentableLines(diff),
     changedFiles,

@@ -64,6 +64,10 @@ Every finding has one of these categories (your pass says which ones it uses):
 - **scope**: a change that no task asks for, or a task left unticked in `tasks.md`.
 - **check**: a check in `${CHECKS}/` that failed, with its cause.
 
+Code that relies on a behaviour of a library that its documentation does not promise, or that
+leaves a check for later when the specs allow it to be made at once, is a finding even when it
+works today, with severity `minor`. Code that relies on what the documentation promises is not.
+
 Do not ask for style changes to production code (names, layout, comments) unless they break a rule
 of `AGENTS.md`. Do not repeat a finding: one finding per problem, at the place where it is fixed.
 If you are not sure something is a defect, leave it out: a finding you cannot back with a concrete
@@ -96,6 +100,7 @@ code block, and nothing else:
   "findings": [
     {
       "category": "check",
+      "severity": "blocking",
       "path": "internal/authz/infra/postgres/resource_repository.go",
       "line": 42,
       "requirement": "Attribute values are stored as given",
@@ -112,6 +117,9 @@ code block, and nothing else:
   shows which files of the diff your pass had to read and are missing from this list.
 - `findings`: the list, empty when you approve. In each finding:
   - `category`: one of the categories above;
+  - `severity`: `blocking` for a defect (wrong behaviour, data lost or corrupted, a test that proves
+    nothing, a missing test, a broken rule of `AGENTS.md`, a defect of the specs), `minor` for code
+    that works but is fragile or unclear as described above;
   - `path` and `line`: the file and the line, in `HEAD`, where the fix goes; leave `line` out when
     the finding is about a whole file, and both out when it is about no file;
   - `requirement`: the requirement or scenario it breaks, by its title, or the rule of
