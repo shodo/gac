@@ -26,7 +26,7 @@ the what-and-why comment and `// Setup`, `// SUT`, `// Assert` sections. Commit 
 
 ## 2. Attributes of a resource
 
-- [ ] 2.1 Add `internal/authz/domain/resource_attributes.go` with `ResourceAttributes`,
+- [x] 2.1 Add `internal/authz/domain/resource_attributes.go` with `ResourceAttributes`,
   `NewResourceAttributes`, `URN`, `Names`, `Value`, `Apply`, `AttributeChange`, `SetAttribute`,
   `RemoveAttribute`, `AttributeChanges`, `NewAttributeChanges` and `ErrTooManyAttributes` (design
   D4); verify with unit tests for "Several attributes change at once", "Removing an attribute", "Too
@@ -36,7 +36,7 @@ the what-and-why comment and `// Setup`, `// SUT`, `// Assert` sections. Commit 
   `NewResourceAttributes`, a zero value rejected by `Apply`, `Names()` sorted, and the domain rows of
   "Errors are not mixed" (each error matches its own sentinel and none of the other four); `make
   check` passes
-- [ ] 2.2 Add the `ResourceAttributesRepository` port in
+- [x] 2.2 Add the `ResourceAttributesRepository` port in
   `internal/authz/domain/resource_attributes_repository.go` (design D5); `make check` passes
 
 ## 3. Persistence
