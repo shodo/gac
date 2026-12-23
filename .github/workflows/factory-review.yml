@@ -17,14 +17,19 @@
 #                 which the branch's code cannot change; on separate runners, one check cannot
 #                 tamper with the other. A failed check fails its job, not the review.
 #
-#   review        A fresh runner that runs no code of the branch: the agent has the key, and the
+#   review        Four focused passes side by side (a matrix): specs and design, code, concurrency
+#                 and data integrity, tests. One agent each, with the common prompt and its own
+#                 part (.factory/prompts/reviewer-passes/), so that each goes deep into one
+#                 question instead of stopping at the first finding. For each pass:
+#                 a fresh runner that runs no code of the branch: the agent has the key, and the
 #                 reviewer's permissions (.factory/opencode/reviewer.jsonc) let it read files and
 #                 git history only. Refuses a branch holding OpenCode configuration, which would
 #                 change those permissions. Gives the agent the checks' logs and results, runs it
 #                 with the reviewer prompt, and uploads its final message and cost
 #                 (collect-review.mjs).
 #
-#   publish       Fresh checkout, no code of the branch run. Validates the agent's review, makes
+#   publish       Fresh checkout, no code of the branch run. Validates each pass's review, merges
+#                 their findings into one review, makes
 #                 the verdict request_changes when a check failed, and posts it on the pull request
 #                 with GITHUB_TOKEN (publish-review.mjs): GitHub starts no workflow for it.
 #
@@ -180,6 +185,14 @@ jobs:
     needs: [setup, make-check, service-test]
     # Also when a check failed: its failure is part of the review.
     if: ${{ !cancelled() && needs.setup.result == 'success' }}
+    # One reviewer per focused pass, side by side, each with its part of the prompt
+    # (.factory/prompts/reviewer-passes/<pass>.md). A pass that fails does not stop the others,
+    # but no review is posted (see publish).
+    strategy:
+      fail-fast: false
+      matrix:
+        pass: [spec, code, concurrency, tests]
+    name: review (${{ matrix.pass }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -187,6 +200,7 @@ jobs:
     env:
       CHANGE: ${{ needs.setup.outputs.change }}
       COMMIT: ${{ needs.setup.outputs.commit }}
+      PASS: ${{ matrix.pass }}
     steps:
       - name: Checkout the head commit
         uses: actions/checkout@v7
@@ -261,9 +275,19 @@ jobs:
           mkdir -p "$HOME/.config/opencode"
           git show "$GITHUB_SHA:.factory/opencode/reviewer.jsonc" > "$HOME/.config/opencode/opencode.jsonc"
           chmod 444 "$HOME/.config/opencode/opencode.jsonc"
-          # The validated change name, the merge base (a commit id) and the checks directory.
+          # The common prompt with this pass's part in place of the ${FOCUS} line, then the
+          # validated change name, the merge base (a commit id), the checks directory and the
+          # pass title (PASS comes from the matrix above, a fixed list).
+          git show "$GITHUB_SHA:.factory/prompts/reviewer-passes/$PASS.md" > "$RUNNER_TEMP/focus.md"
+          case "$PASS" in
+            spec) title="specs and design" ;;
+            code) title="code" ;;
+            concurrency) title="concurrency and data integrity" ;;
+            tests) title="tests" ;;
+          esac
           git show "$GITHUB_SHA:.factory/prompts/reviewer.md" \
-            | sed -e "s/\${CHANGE}/$CHANGE/g" -e "s/\${BASE}/$BASE/g" -e "s|\${CHECKS}|$RUNNER_TEMP/checks|g" \
+            | awk -v focus="$RUNNER_TEMP/focus.md" '$0 == "${FOCUS}" { while ((getline line < focus) > 0) print line; next } { print }' \
+            | sed -e "s/\${CHANGE}/$CHANGE/g" -e "s/\${BASE}/$BASE/g" -e "s|\${CHECKS}|$RUNNER_TEMP/checks|g" -e "s/\${PASS_TITLE}/$title/g" \
             > "$RUNNER_TEMP/prompt.md"
           echo "::group::effective config"
           opencode debug config || true
@@ -275,7 +299,7 @@ jobs:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
         run: |
           timeout 30m opencode run --auto --archived --format json --model "$MODEL" \
-            --title "review $CHANGE" "$(cat "$RUNNER_TEMP/prompt.md")" \
+            --title "review $CHANGE ($PASS)" "$(cat "$RUNNER_TEMP/prompt.md")" \
             > "$RUNNER_TEMP/events.jsonl"
 
       - name: Collect the review
@@ -286,12 +310,17 @@ jobs:
       - name: Upload the review
         uses: actions/upload-artifact@v7
         with:
-          name: reviewer-report
+          name: reviewer-report-${{ matrix.pass }}
           path: ${{ runner.temp }}/review/
           retention-days: 1
 
   publish:
     needs: [setup, make-check, service-test, review]
+    # Only when every pass succeeded. The artifacts are found by name, and the check jobs, which
+    # run the branch's code, run before the passes in the same workflow run: code that uploaded an
+    # artifact named after a pass would make that pass's own upload fail. Then nothing is posted,
+    # rather than a review built on that artifact. A pass that fails (an agent that errs or times
+    # out) also posts nothing: see the run.
     if: ${{ !cancelled() && needs.review.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -321,10 +350,12 @@ jobs:
         with:
           node-version: 24
 
-      - name: Download the review
+      # Each pass's artifact into a directory of its own, named after the artifact
+      # (reviewer-report-<pass>). The script reads only the directories of the known passes.
+      - name: Download the reviews
         uses: actions/download-artifact@v8
         with:
-          name: reviewer-report
+          pattern: reviewer-report-*
           path: ${{ runner.temp }}/review
 
       - name: Post the review
