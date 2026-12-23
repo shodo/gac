@@ -1,15 +1,27 @@
 # The deterministic checks: the required checks of the protect-main ruleset.
 #
-# On a change/<name> pull request, check, service-test and factory-scripts run only once the
-# change is archived (they need change-archived to pass). Before that, the implementer and the
-# reviewer run them themselves in their own loop, and running them here on every push of that
-# loop is time lost. The archive comes last (factory:archive, after the review), so it is when
-# the checks that count run, on the commit that will be merged, and again on any later push.
-# A skipped job counts as passed for a required check, but this opens no gap: until the change is
-# archived, change-archived is red and blocks the merge on its own.
-# Other pull requests run check and factory-scripts on every push, as change-archived passes for
-# them, but never service-test: whoever opens them runs the service tests locally first, and the
-# run after the merge, on main, reports a main that they break. Pushes to main run every check.
+# The scope job decides which of them run (.factory/scripts/ci-scope.mjs, tested):
+#
+#   event                                   check  service-test  factory-scripts  change-archived
+#   push to main                            yes    yes           yes              -
+#   change/<name> PR, not archived yet      -      -             -                yes (red)
+#   change/<name> PR, archived              yes    yes           if scripts       yes
+#   any other PR                            yes    -             if scripts       -
+#
+#   "if scripts": when the pull request changes a file under .factory/scripts/.
+#
+# On a change, the implementer and the reviewer run the checks in their own loop; running them
+# here on every push of that loop is time lost. The archive comes last (factory:archive, after
+# the review), so the checks that count run on the archive commit and on any later push. Other
+# pull requests never run the service tests: whoever opens them runs them locally first, and the
+# run on main after the merge reports a main that they break.
+#
+# A skipped job counts as passed for a required check. This opens no gap: before the archive,
+# change-archived is red and blocks the merge on its own, and it decides "archived" with the same
+# function as scope. Every job skips only when scope says exactly "false": if scope fails, its
+# outputs are empty and every job runs.
+# check-branch-name runs on every pull request: it stops changes to openspec/changes/ from other
+# branches.
 name: CI
 on:
   push:
@@ -21,11 +33,38 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      check: ${{ steps.scope.outputs.check }}
+      service-test: ${{ steps.scope.outputs.service-test }}
+      factory-scripts: ${{ steps.scope.outputs.factory-scripts }}
+      change-archived: ${{ steps.scope.outputs.change-archived }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # On a pull request: the merge commit and its first parent, the tip of the base branch.
+          fetch-depth: 2
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: List the files the pull request changes
+        if: github.event_name == 'pull_request'
+        run: git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed-files.txt"
+      - name: Decide which checks run
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          # Chosen by whoever opens the pull request: pass it as data, never interpolate it into run.
+          HEAD_REF: ${{ github.head_ref }}
+        run: node .factory/scripts/ci-scope.mjs "$RUNNER_TEMP/changed-files.txt"
   check:
-    needs: change-archived
-    # On a pull request, only once change-archived passes (see the header); on push to main,
-    # always. !cancelled(): a skipped change-archived (push) must not skip this job.
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.change-archived.result == 'success') }}
+    needs: scope
+    # Skipped only when scope says so (see the header); !cancelled() so that a failed scope runs it.
+    if: ${{ !cancelled() && needs.scope.outputs.check != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -35,14 +74,11 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Run 
+      - name: Run
         run: make check
   service-test:
-    needs: change-archived
-    # On push to main, always; on a pull request, only from change/<name> and once the change is
-    # archived (see the header). !cancelled(): a skipped change-archived (push) must not skip
-    # this job.
-    if: ${{ !cancelled() && (github.event_name == 'push' || (startsWith(github.head_ref, 'change/') && needs.change-archived.result == 'success')) }}
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.service-test != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -54,6 +90,21 @@ jobs:
           go-version-file: go.mod
       - name: Run service tests
         run: make service-test
+  factory-scripts:
+    # The factory's pipeline scripts (.factory/scripts/), tested with Node's own test runner.
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.factory-scripts != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Run the tests
+        run: node --test '.factory/scripts/*.test.mjs'
   check-branch-name:
     # Pull requests only: on push to main the job is skipped, and a skipped job
     # counts as passed for required status checks.
@@ -72,10 +123,10 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
         run: scripts/check-branch-name.sh "$HEAD_REF" HEAD^1
   change-archived:
-    # Pull requests only, like check-branch-name: a change/<name> branch merges only once its
-    # OpenSpec change is archived. Red until `openspec archive <name>` is committed (by
-    # factory-archive.yml). Also the gate of check, service-test and factory-scripts.
-    if: github.event_name == 'pull_request'
+    # change/<name> pull requests only: they merge only once their OpenSpec change is archived.
+    # Red until `openspec archive <name>` is committed (by factory-archive.yml).
+    needs: scope
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.scope.outputs.change-archived != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -90,20 +141,3 @@ jobs:
           # Chosen by whoever opens the pull request: pass it as data, never interpolate it into run.
           HEAD_REF: ${{ github.head_ref }}
         run: node .factory/scripts/check-change-archived.mjs
-  factory-scripts:
-    # The factory's pipeline scripts (.factory/scripts/), tested with Node's own test runner.
-    needs: change-archived
-    # On a pull request, only once change-archived passes (see the header); on push to main,
-    # always. !cancelled(): a skipped change-archived (push) must not skip this job.
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.change-archived.result == 'success') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-      - name: Node-setup
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      - name: Run the tests
-        run: node --test '.factory/scripts/*.test.mjs'
