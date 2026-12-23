@@ -13,10 +13,10 @@ it, they do not import it.
 | Command | What it runs | When |
 | --- | --- | --- |
 | `make check` | gofmt check, `go vet`, golangci-lint (`.golangci.yml`), unit tests | Before every commit. Must pass. |
-| `make service-test` | Builds the gac Docker image, starts a real PostgreSQL with Docker Compose, then runs the service tests against the image and the adapter tests against that PostgreSQL (needs Docker with the Compose plugin) | Once, after the last task group, before declaring a change complete: it is the slowest command. A task that writes service or adapter tests checks that they compile with `go vet -tags servicetest ./service-tests/... ./internal/.../infra/...` (seconds). |
+| `make service-test` | Builds the gac Docker image, starts a real PostgreSQL with Docker Compose, then runs the service tests against the image and the adapter tests against that PostgreSQL (needs Docker with the Compose plugin) | Before opening a pull request that is not an OpenSpec change. The factory's implementer never runs it: the reviewer's workflow does, after the implementer, and asks for a fix when it fails. Whoever writes service or adapter tests checks that they compile with `go vet -tags servicetest ./service-tests/... ./internal/.../infra/...` (seconds). |
 | `make check-branch-name` | Fails if the branch touches `openspec/changes/` and is not named `change/<name>` (compares with `origin/main`: run `git fetch` first) | Before opening a pull request. |
 
-A change is complete only when every command above passes.
+A change is complete only when every command above passes (for an OpenSpec change made by the factory, `make service-test` runs in the reviewer's workflow).
 
 ## Workflow
 
