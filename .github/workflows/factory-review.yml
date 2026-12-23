@@ -186,8 +186,8 @@ jobs:
     # Also when a check failed: its failure is part of the review.
     if: ${{ !cancelled() && needs.setup.result == 'success' }}
     # One reviewer per focused pass, side by side, each with its part of the prompt
-    # (.factory/prompts/reviewer-passes/<pass>.md). A pass that fails does not stop the others:
-    # the review says which pass left no result.
+    # (.factory/prompts/reviewer-passes/<pass>.md). A pass that fails does not stop the others,
+    # but no review is posted (see publish).
     strategy:
       fail-fast: false
       matrix:
@@ -316,8 +316,12 @@ jobs:
 
   publish:
     needs: [setup, make-check, service-test, review]
-    # Also when one pass failed: the review says which pass left no result.
-    if: ${{ !cancelled() && needs.setup.result == 'success' && needs.review.result != 'skipped' }}
+    # Only when every pass succeeded. The artifacts are found by name, and the check jobs, which
+    # run the branch's code, run before the passes in the same workflow run: code that uploaded an
+    # artifact named after a pass would make that pass's own upload fail. Then nothing is posted,
+    # rather than a review built on that artifact. A pass that fails (an agent that errs or times
+    # out) also posts nothing: see the run.
+    if: ${{ !cancelled() && needs.review.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -347,7 +351,7 @@ jobs:
           node-version: 24
 
       # Each pass's artifact into a directory of its own, named after the artifact
-      # (reviewer-report-<pass>); a pass whose job failed has none.
+      # (reviewer-report-<pass>). The script reads only the directories of the known passes.
       - name: Download the reviews
         uses: actions/download-artifact@v8
         with:

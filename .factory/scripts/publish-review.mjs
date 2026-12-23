@@ -365,8 +365,9 @@ async function github(path, token, init = {}) {
 
 async function main() {
   const env = process.env;
-  // One directory per pass, named after its artifact (reviewer-report-<pass>): a pass whose job
-  // failed has none, and counts as a pass without result.
+  // One directory per pass, named after its artifact (reviewer-report-<pass>). The workflow posts
+  // only when every pass succeeded; a missing or unreadable file still counts as a pass without
+  // result, so that the review can never read as an approval.
   const reviews = {};
   for (const pass of PASSES) {
     const file = `${env.REVIEW_DIR}/reviewer-report-${pass}/review.json`;
