@@ -17,6 +17,7 @@ const clean = (examined = []) => ({ steps: 2, cost_usd: 0.01, checks: PASSED, me
 // A review where `review` is the code pass and the other passes found nothing.
 const build = (review, extra = {}) => buildReview({
   reviews: { spec: clean(), code: review, concurrency: clean(), tests: clean(), ...(extra.reviews ?? {}) },
+  passes: ['spec', 'code', 'concurrency', 'tests'],
   outcomes: OK, commentable: new Map(), change: 'add-x', model: 'opencode/m', runUrl: 'https://github.com/o/r/actions/runs/7',
   ...Object.fromEntries(Object.entries(extra).filter(([k]) => k !== 'reviews')),
 });
@@ -145,7 +146,7 @@ test('buildReview puts findings on diff lines as comments, the others in the bod
   // Assert
   assert.equal(verdict, 'request_changes');
   assert.deepEqual(comments.map((c) => [c.path, c.line, c.side]), [['a.go', 2, 'RIGHT']]);
-  assert.match(comments[0].body, /\*\*bug\*\* · code pass/);
+  assert.match(comments[0].body, /\*\*bug\*\* · other code pass/);
   assert.match(body, /Where: a\.go:99/);
   assert.match(body, /REQUEST CHANGES/);
 });
@@ -192,7 +193,7 @@ test('buildReview reports a pass whose message holds no review, and calls the re
   assert.equal(verdict, null);
   assert.equal(comments.length, 0);
   assert.match(body, /INCOMPLETE/);
-  assert.match(body, /\*\*code\*\*\n\nNo usable result/);
+  assert.match(body, /\*\*other code\*\*\n\nNo usable result/);
 });
 
 // A pass whose job failed leaves no review.json: the review says so.
@@ -200,6 +201,7 @@ test('buildReview reports a missing pass', () => {
   // SUT
   const { body, verdict } = buildReview({
     reviews: { spec: clean(), code: clean(), tests: clean() },
+    passes: ['spec', 'code', 'concurrency', 'tests'],
     outcomes: OK, commentable: new Map(), change: 'add-x', model: 'm', runUrl: 'https://x/runs/1',
   });
   // Assert
@@ -301,7 +303,8 @@ test('isTestFile and filesForPass split production files from tests', () => {
   const changed = ['a.go', 'a_test.go', 'service-tests/x.go', 'migrations/00003_x.sql', 'openspec/changes/x/specs/s.md'];
   // SUT and Assert
   assert.equal(isTestFile('service-tests/x.go'), true);
-  assert.deepEqual(filesForPass('code', changed), ['a.go', 'migrations/00003_x.sql']);
+  assert.deepEqual(filesForPass('code', changed), ['a.go']);
+  assert.deepEqual(filesForPass('persistence', changed), ['migrations/00003_x.sql']);
   assert.deepEqual(filesForPass('tests', changed), ['a_test.go', 'service-tests/x.go']);
   assert.equal(filesForPass('spec', changed), null);
 });
@@ -330,7 +333,7 @@ test('buildReview counts the code pass files from the changed files, not from th
   // SUT
   const { body } = build(review, { commentable: new Map([['a.go', new Set()]]), changedFiles: ['a.go', 'logo.png'] });
   // Assert
-  assert.match(body, /\| code \| - \| - \| 0 \| 1 of 2 \|/);
+  assert.match(body, /\| other code \| - \| - \| 0 \| 1 of 2 \|/);
   assert.match(body, /logo\.png/);
 });
 
@@ -342,7 +345,7 @@ test('buildReview shows per pass how many of its files were read in full', () =>
   // SUT
   const { body } = build(clean(['a.go']), { changedFiles, reviews: { tests } });
   // Assert
-  assert.match(body, /\| code \| 2 \| \$0\.0100 \| 0 \| 1 of 1 \|/);
+  assert.match(body, /\| other code \| 2 \| \$0\.0100 \| 0 \| 1 of 1 \|/);
   assert.match(body, /\| tests \| 2 \| \$0\.0100 \| 0 \| 1 of 2 \|/);
   assert.match(body, /did not read in full:\n\n```text\nb_test\.go\n```/);
 });
@@ -424,7 +427,7 @@ test('buildReview applies the verification and lists the rejected findings apart
   // Assert
   assert.equal(verdict, 'request_changes');
   assert.equal(comments.length, 1);
-  assert.match(comments[0].body, /· code pass · confirmed/);
+  assert.match(comments[0].body, /· other code pass · confirmed/);
   assert.match(body, /1 confirmed, 0 reframed, 1 rejected/);
   assert.match(body, /<details><summary>Findings rejected by verification<\/summary>/);
   assert.match(body, /Rejected because: the library documents it/);
@@ -449,4 +452,25 @@ test('decideVerdict keeps request_changes for dropped or unexplained findings', 
   assert.equal(decideVerdict([clean, dropped], [], []), 'request_changes');
   assert.equal(decideVerdict([clean, unexplained], [], []), 'request_changes');
   assert.equal(decideVerdict([clean, { verdict: 'request_changes', findings: [{ severity: 'minor' }], dropped: 0 }], [], [{ severity: 'minor' }]), 'approve');
+});
+
+// A pass that did not run for this change is not a missing pass.
+test('buildReview counts only the passes that ran', () => {
+  // SUT
+  const { body, verdict } = buildReview({
+    reviews: { spec: clean(), domain: clean(), concurrency: clean(), tests: clean() },
+    passes: ['spec', 'domain', 'concurrency', 'tests'],
+    outcomes: OK, commentable: new Map(), change: 'add-x', model: 'm', runUrl: 'https://x/runs/1',
+  });
+  // Assert
+  assert.equal(verdict, 'approve');
+  assert.match(body, /\| domain \|/);
+  assert.doesNotMatch(body, /persistence|HTTP API|other code/);
+});
+
+test('buildReview with no passes given never approves', () => {
+  // SUT
+  const { verdict } = buildReview({ reviews: { spec: clean() }, outcomes: OK, commentable: new Map(), change: 'add-x', model: 'm', runUrl: 'https://x/runs/1' });
+  // Assert
+  assert.equal(verdict, null);
 });
