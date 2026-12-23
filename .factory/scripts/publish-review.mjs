@@ -25,7 +25,7 @@
 
 import { readFileSync, appendFileSync, existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { git } from './lib/git.mjs';
+import { git, nulList } from './lib/git.mjs';
 import { logError } from './lib/log.mjs';
 import { containsKey, redact, fence } from './lib/text.mjs';
 import { publicTokens } from './lib/public-tokens.mjs';
@@ -97,6 +97,27 @@ export function parseReview(message) {
   return { verdict: review.verdict, summary: str(review.summary), examined, findings, dropped };
 }
 
+// A path as git writes it in a diff header: as is, or C-quoted ("b/a\tb.go") when it holds a
+// quote, a backslash or a control character, or bytes outside ASCII without core.quotePath=false.
+export function unquotePath(text) {
+  if (!text.startsWith('"') || !text.endsWith('"')) return text;
+  const escapes = { n: '\n', t: '\t', '"': '"', '\\': '\\', a: '\u0007', b: '\b', f: '\f', r: '\r', v: '\v' };
+  const bytes = [];
+  const body = text.slice(1, -1);
+  for (let i = 0; i < body.length; i += 1) {
+    if (body[i] !== '\\') {
+      bytes.push(...Buffer.from(body[i], 'utf8'));
+    } else if (/[0-7]{3}/.test(body.slice(i + 1, i + 4))) {
+      bytes.push(parseInt(body.slice(i + 1, i + 4), 8));
+      i += 3;
+    } else {
+      bytes.push(...Buffer.from(escapes[body[i + 1]] ?? body[i + 1] ?? '', 'utf8'));
+      i += 1;
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
 // The lines a review comment can be put on: the new side of the diff (added and context lines),
 // per file. A comment on any other line is refused by GitHub.
 export function commentableLines(diff) {
@@ -105,7 +126,8 @@ export function commentableLines(diff) {
   let next = 0;
   for (const line of diff.split('\n')) {
     if (line.startsWith('+++ ')) {
-      file = line.startsWith('+++ b/') ? line.slice(6) : null;
+      const path = unquotePath(line.slice(4));
+      file = path.startsWith('b/') ? path.slice(2) : null;
       if (file !== null && !lines.has(file)) lines.set(file, new Set());
       continue;
     }
@@ -121,12 +143,17 @@ export function commentableLines(diff) {
   return lines;
 }
 
-// The files of the diff the reviewer had to read in full and did not list as examined: every
-// file on the new side of the diff except the change's own OpenSpec files, which it reads to
-// compare specs and design. Sorted, for a stable review.
-export function unexamined(commentable, examined) {
+// The files the reviewer has to read in full: every file the change adds or modifies (from
+// `git diff --name-only`, binary files included, deleted files left out), except the change's own
+// OpenSpec files, which it reads to compare specs and design. Sorted, for a stable review.
+export function filesToRead(changedFiles) {
+  return changedFiles.filter((path) => !path.startsWith('openspec/')).sort();
+}
+
+// The files to read that the reviewer did not list as examined.
+export function unexamined(changedFiles, examined) {
   const read = new Set(examined);
-  return [...commentable.keys()].filter((path) => !path.startsWith('openspec/') && !read.has(path)).sort();
+  return filesToRead(changedFiles).filter((path) => !read.has(path));
 }
 
 // The checks that did not pass: a non-zero exit code, or no exit code (it did not run).
@@ -173,7 +200,7 @@ export function renderFinding(finding, safe, withPlace) {
 const VERDICT_TITLES = { approve: 'APPROVE', request_changes: 'REQUEST CHANGES' };
 
 // The review to post: { body, comments, verdict }.
-export function buildReview({ review, outcomes, commentable, key = '', keep = new Set(), change, model, runUrl }) {
+export function buildReview({ review, outcomes, commentable, changedFiles = [...commentable.keys()], key = '', keep = new Set(), change, model, runUrl }) {
   const safe = (text) => (containsKey(text, key) ? LEFT_OUT : redact(text, keep));
   const parsed = parseReview(typeof review.message === 'string' ? review.message : '');
   const checks = applyOutcomes(review.checks, outcomes);
@@ -182,8 +209,8 @@ export function buildReview({ review, outcomes, commentable, key = '', keep = ne
   const steps = Number.isInteger(review.steps) ? review.steps : '-';
   const cost = typeof review.cost_usd === 'number' && Number.isFinite(review.cost_usd) ? `$${review.cost_usd.toFixed(4)}` : '-';
 
-  const toRead = [...commentable.keys()].filter((path) => !path.startsWith('openspec/'));
-  const missing = parsed.examined ? unexamined(commentable, parsed.examined) : [];
+  const toRead = filesToRead(changedFiles);
+  const missing = parsed.examined ? unexamined(changedFiles, parsed.examined) : [];
   const comments = [];
   const elsewhere = [];
   for (const finding of parsed.findings ?? []) {
@@ -267,11 +294,15 @@ async function main() {
     review = {};
   }
   if (review === null || typeof review !== 'object') review = {};
-  const diff = git(['diff', '--no-color', '--no-ext-diff', env.BASE, env.COMMIT]);
+  const diff = git(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', env.BASE, env.COMMIT]);
+  // NUL-separated, so that no name is quoted or split; added and modified files, renames as
+  // their new name, deletions left out.
+  const changedFiles = nulList(git(['diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', env.BASE, env.COMMIT]));
   const { body, comments, verdict } = buildReview({
     review,
     outcomes: { 'make-check': env.MAKE_CHECK_OUTCOME, 'service-test': env.SERVICE_TEST_OUTCOME },
     commentable: commentableLines(diff),
+    changedFiles,
     key: env.SECRET ?? '',
     keep: new Set([env.CHANGE, ...publicTokens()]),
     change: env.CHANGE,
