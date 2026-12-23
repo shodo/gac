@@ -7,17 +7,17 @@ the what-and-why comment and `// Setup`, `// SUT`, `// Assert` sections. Commit 
 
 ## 1. Attribute names and values
 
-- [ ] 1.1 Add `internal/authz/domain/attribute_name.go` with `AttributeName`, `NewAttributeName`,
+- [x] 1.1 Add `internal/authz/domain/attribute_name.go` with `AttributeName`, `NewAttributeName`,
   `String()` and `ErrInvalidAttributeName` (design D1); verify with unit tests for "Valid names are
   accepted", "Invalid names are rejected" (one subtest per case) and "Names differing only in case
   are distinct"; `make check` passes
-- [ ] 1.2 Add `internal/authz/domain/attribute_value.go` with `AttributeKind`, `AttributeValue`, its
+- [x] 1.2 Add `internal/authz/domain/attribute_value.go` with `AttributeKind`, `AttributeValue`, its
   constructors, accessors, `Equal`, `ErrInvalidAttributeValue`, and the canonical `MarshalJSON` used
   by the size check (design D2, D3); verify with unit tests for every scenario of "Scalar attribute
   values", "Set attribute values", "Record attribute values" and "Attribute value size", for
   "Canonical form" built from constructors, and that `Elements()` and `Fields()` return copies;
   `make check` passes
-- [ ] 1.3 Add `ParseAttributeValue` in `internal/authz/domain/attribute_json.go` (design D3); verify
+- [x] 1.3 Add `ParseAttributeValue` in `internal/authz/domain/attribute_json.go` (design D3); verify
   with unit tests for "Kinds are inferred from the JSON", "A quoted number stays a string", "Null and
   non-integer numbers are rejected", "Duplicate field name is rejected", "Malformed JSON is
   rejected", "Canonical form", "Round trip" (one subtest per kind), invalid UTF-8 given as raw bytes
