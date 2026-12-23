@@ -19,7 +19,7 @@ is everything from `${BASE}` (where the branch left `main`) to `HEAD`: see it wi
      the gac image and PostgreSQL, and the adapter tests).
 
    An exit code other than `0` is a failed check. The implementer does not run the service tests:
-   the review is the first to see them. The code pass reports every failure with its cause.
+   the review is the first to see them. The tests pass reports every failure with its cause.
 
 ## Your pass
 
