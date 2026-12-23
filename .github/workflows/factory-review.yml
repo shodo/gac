@@ -8,8 +8,8 @@
 # this workflow runs from (main), never from the change branch.
 #
 #   setup         Reads the pull request (GITHUB_TOKEN, read-only), refuses a fork and a branch
-#                 that is not change/<name>, and gives the change and the head commit to the
-#                 other jobs.
+#                 that is not change/<name>, gives the change and the head commit to the other
+#                 jobs, and chooses the review passes from the files the pull request changes.
 #
 #   make-check,   Each on its own runner, with no secret: run the check on the head commit and
 #   service-test  upload its log. The implementer does not run the service tests, so this is
@@ -17,8 +17,10 @@
 #                 which the branch's code cannot change; on separate runners, one check cannot
 #                 tamper with the other. A failed check fails its job, not the review.
 #
-#   review        Four focused passes side by side (a matrix): specs and design, code, concurrency
-#                 and data integrity, tests. One agent each, with the common prompt and its own
+#   review        Focused passes side by side (a matrix): specs and design, concurrency and data
+#                 integrity, and tests always; one pass for each layer the change touches (domain,
+#                 use cases, persistence, HTTP API, other code). One agent each, with the common
+#                 prompt and its own
 #                 part (.factory/prompts/reviewer-passes/), so that each goes deep into one
 #                 question instead of stopping at the first finding. For each pass:
 #                 a fresh runner that runs no code of the branch: the agent has the key, and the
@@ -84,6 +86,7 @@ jobs:
       change: ${{ steps.name.outputs.change }}
       branch: ${{ steps.name.outputs.branch }}
       commit: ${{ steps.pr.outputs.commit }}
+      passes: ${{ steps.passes.outputs.passes }}
     steps:
       - name: Checkout the factory scripts
         uses: actions/checkout@v7
@@ -123,6 +126,18 @@ jobs:
           REPO: ${{ github.repository }}
           NEEDS_MODEL: 'true'
         run: node .factory/scripts/check-change-name.mjs
+
+      # The passes of the review job: spec, concurrency and tests always, a layer pass only when
+      # the pull request changes a production file of its layer (.factory/scripts/lib/review-passes.mjs).
+      # The file names are data from the API; the output holds only known pass names.
+      - name: Choose the review passes
+        id: passes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" -q '.[].filename' \
+            | node .factory/scripts/review-passes.mjs
 
   make-check:
     needs: setup
@@ -197,7 +212,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pass: [spec, code, concurrency, tests]
+        pass: ${{ fromJSON(needs.setup.outputs.passes) }}
     name: review (${{ matrix.pass }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -283,13 +298,18 @@ jobs:
           chmod 444 "$HOME/.config/opencode/opencode.jsonc"
           # The common prompt with this pass's part in place of the ${FOCUS} line, then the
           # validated change name, the merge base (a commit id), the checks directory and the
-          # pass title (PASS comes from the matrix above, a fixed list).
+          # pass title (PASS comes from the matrix above: only known pass names, see setup).
           git show "$GITHUB_SHA:.factory/prompts/reviewer-passes/$PASS.md" > "$RUNNER_TEMP/focus.md"
           case "$PASS" in
             spec) title="specs and design" ;;
-            code) title="code" ;;
+            domain) title="domain" ;;
+            app) title="use cases" ;;
+            persistence) title="persistence" ;;
+            api) title="HTTP API" ;;
+            code) title="other code" ;;
             concurrency) title="concurrency and data integrity" ;;
             tests) title="tests" ;;
+            *) echo "::error::unknown pass $PASS"; exit 1 ;;
           esac
           git show "$GITHUB_SHA:.factory/prompts/reviewer.md" \
             | awk -v focus="$RUNNER_TEMP/focus.md" '$0 == "${FOCUS}" { while ((getline line < focus) > 0) print line; next } { print }' \
@@ -386,6 +406,8 @@ jobs:
 
       - name: Number the findings
         id: findings
+        env:
+          REVIEW_PASSES: ${{ needs.setup.outputs.passes }}
         run: node "$SCRIPTS/prepare-verification.mjs" "$RUNNER_TEMP/review" "$RUNNER_TEMP/findings.json"
 
       - name: Install OpenCode
@@ -495,6 +517,7 @@ jobs:
       - name: Post the review
         env:
           REVIEW_DIR: ${{ runner.temp }}/review
+          REVIEW_PASSES: ${{ needs.setup.outputs.passes }}
           PR: ${{ inputs.pr }}
           MAKE_CHECK_OUTCOME: ${{ needs.make-check.result }}
           SERVICE_TEST_OUTCOME: ${{ needs.service-test.result }}
