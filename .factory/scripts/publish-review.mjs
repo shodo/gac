@@ -36,6 +36,8 @@ export const CATEGORIES = ['spec', 'bug', 'design', 'test-missing', 'test-unclea
 const FOR_A_PERSON = new Set(['design']);
 const VERDICTS = ['approve', 'request_changes'];
 const MAX_FINDINGS = 30;
+const MAX_EXAMINED = 500;
+const MAX_UNEXAMINED_SHOWN = 30;
 const MAX_FIELD_CHARS = 2000;
 const MAX_PATH_CHARS = 300;
 const MAX_BODY_CHARS = 60000;
@@ -65,7 +67,8 @@ export function validPath(path) {
     && !/[\\\u0000-\u001f]/.test(path);
 }
 
-// The review, validated: { verdict, summary, findings, dropped } or { error }.
+// The review, validated: { verdict, summary, examined, findings, dropped } or { error }.
+// `examined` keeps only valid paths: the files the agent says it read in full.
 export function parseReview(message) {
   const { review, error } = extractJson(message);
   if (error) return { error };
@@ -90,7 +93,8 @@ export function parseReview(message) {
     findings.push(finding);
   }
   dropped += Math.max(0, raw.length - MAX_FINDINGS);
-  return { verdict: review.verdict, summary: str(review.summary), findings, dropped };
+  const examined = Array.isArray(review.examined) ? review.examined.slice(0, MAX_EXAMINED).filter(validPath) : [];
+  return { verdict: review.verdict, summary: str(review.summary), examined, findings, dropped };
 }
 
 // The lines a review comment can be put on: the new side of the diff (added and context lines),
@@ -115,6 +119,14 @@ export function commentableLines(diff) {
     }
   }
   return lines;
+}
+
+// The files of the diff the reviewer had to read in full and did not list as examined: every
+// file on the new side of the diff except the change's own OpenSpec files, which it reads to
+// compare specs and design. Sorted, for a stable review.
+export function unexamined(commentable, examined) {
+  const read = new Set(examined);
+  return [...commentable.keys()].filter((path) => !path.startsWith('openspec/') && !read.has(path)).sort();
 }
 
 // The checks that did not pass: a non-zero exit code, or no exit code (it did not run).
@@ -170,6 +182,8 @@ export function buildReview({ review, outcomes, commentable, key = '', keep = ne
   const steps = Number.isInteger(review.steps) ? review.steps : '-';
   const cost = typeof review.cost_usd === 'number' && Number.isFinite(review.cost_usd) ? `$${review.cost_usd.toFixed(4)}` : '-';
 
+  const toRead = [...commentable.keys()].filter((path) => !path.startsWith('openspec/'));
+  const missing = parsed.examined ? unexamined(commentable, parsed.examined) : [];
   const comments = [];
   const elsewhere = [];
   for (const finding of parsed.findings ?? []) {
@@ -193,6 +207,7 @@ export function buildReview({ review, outcomes, commentable, key = '', keep = ne
     `| Agent steps | ${steps} |`,
     `| Cost | ${cost} |`,
     `| Findings | ${parsed.findings ? `${parsed.findings.length} (${comments.length} on diff lines)` : '-'} |`,
+    ...(parsed.examined ? [`| Files read in full | ${toRead.length - missing.length} of ${toRead.length} |`] : []),
     ...checkRows,
     '',
   ];
@@ -201,6 +216,12 @@ export function buildReview({ review, outcomes, commentable, key = '', keep = ne
   } else {
     parts.push('**Summary**', '', fence(safe(parsed.summary || '(none)')), '');
     if (parsed.dropped > 0) parts.push(`${parsed.dropped} malformed finding(s) left out.`, '');
+    if (missing.length > 0) {
+      // Paths of the diff, from git: inside a code block all the same, like any text in this review.
+      const shown = missing.slice(0, MAX_UNEXAMINED_SHOWN).join('\n');
+      const more = missing.length > MAX_UNEXAMINED_SHOWN ? `\n... and ${missing.length - MAX_UNEXAMINED_SHOWN} more` : '';
+      parts.push('**Files of the diff the reviewer did not read in full**', '', fence(`${shown}${more}`), '');
+    }
   }
   for (const check of failed) {
     parts.push(`**\`${CHECK_TITLES[check.name]}\` failed**: the end of its log`, '', fence(safe(check.log || '(no output)')), '');
