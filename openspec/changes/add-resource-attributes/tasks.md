@@ -63,7 +63,7 @@ the what-and-why comment and `// Setup`, `// SUT`, `// Assert` sections. Commit 
 
 ## 4. Final verification
 
-- [ ] 4.1 Run `make check`, `make service-test`, then `git fetch` and `make check-branch-name`; all
+- [x] 4.1 Run `make check`, `make service-test`, then `git fetch` and `make check-branch-name`; all
   pass. Check that every scenario in `specs/resource-attributes/spec.md` has a test named after it,
   that `internal/authz/domain` imports only standard library packages, and that `go.mod` gained no
   dependency
