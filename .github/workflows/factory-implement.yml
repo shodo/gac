@@ -16,8 +16,10 @@
 #   implement  contents: read, no token in the checkout. Runs OpenCode with the implementer
 #              prompt and permissions (.factory/), then checks the work: no protected file
 #              changed, no API key in the commits, the change passes openspec validate --strict,
-#              and make check, make service-test and the branch-name check pass. Hands the new
-#              commits over as a git bundle artifact.
+#              make check, the branch-name check and the compile check of the service and adapter
+#              tests pass. It does not run the service tests: the reviewer's workflow
+#              (factory-review.yml) does, and asks for a fix when they fail. Hands the new commits
+#              over as a git bundle artifact.
 #              This job runs agent-written code (the tests), so everything in it, including
 #              $GITHUB_ENV and the files on disk, is treated as untrusted, and its checks only
 #              fail early. So is its log: agent code can print lines that GitHub reads as
@@ -137,6 +139,13 @@ jobs:
           fetch-depth: 0
           # The agent must not find a GitHub token in .git/config.
           persist-credentials: false
+
+      # OpenCode would load the branch's own config on top of the permissions from main.
+      - name: Check that the branch holds no agent configuration
+        run: |
+          scripts="$(mktemp -d)"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$scripts"
+          node "$scripts/.factory/scripts/check-agent-config.mjs"
 
       - name: Check that the change exists
         run: |
@@ -262,8 +271,11 @@ jobs:
       - name: make check
         run: make -f Makefile check
 
-      - name: make service-test
-        run: make -f Makefile service-test
+      # Not make service-test: factory-review.yml runs it, and its review asks for the fix. Here
+      # only that the service and adapter tests compile (they are behind the servicetest tag, which
+      # make check leaves out).
+      - name: Service and adapter tests compile
+        run: go vet -tags servicetest ./service-tests/... ./internal/.../infra/...
 
       - name: make check-branch-name
         run: scripts/check-branch-name.sh "$BRANCH" origin/main

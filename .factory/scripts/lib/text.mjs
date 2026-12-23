@@ -11,7 +11,14 @@ const MIN_FENCE = 3;
 // change name (add-resource-read-api): a run equal to one of them is left as it is. The key
 // itself is checked separately (containsKey), so keeping these words cannot let it through.
 export function redact(text, keep = []) {
-  return text.replace(LONG_TOKEN, (run) => (keep.includes(run) ? run : '[redacted]'));
+  const kept = keep instanceof Set ? keep : new Set(keep);
+  return text.replace(LONG_TOKEN, (run) => (kept.has(run) ? run : '[redacted]'));
+}
+
+// The runs redact() would hide, found in text: for a `keep` set made of text that is already
+// public, such as the files of a pushed branch, so that a review can name its identifiers.
+export function longTokens(text) {
+  return new Set(text.match(LONG_TOKEN) ?? []);
 }
 
 // Whether text contains the key raw, base64-encoded, or with everything but letters and digits

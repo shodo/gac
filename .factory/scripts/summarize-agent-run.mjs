@@ -181,7 +181,7 @@ export function safeText(text, key, keep = []) {
 
 // The job summary, in markdown. Everything that could come from the agent or the provider is
 // inside a code block.
-export function renderSummary({ change, model, summary, key, times = summarizeTimes([]) }) {
+export function renderSummary({ change, model, summary, key, times = summarizeTimes([]), role = 'Implementer' }) {
   const tools = summary.tools.map(([name, count]) => `${String(count).padStart(5)} ${name}`).join('\n');
   const errorLines = summary.errors.map((e) => `${e.type} (status ${e.status})`);
   // The messages only when the agent never ran: then they come from OpenCode or the provider
@@ -201,7 +201,7 @@ export function renderSummary({ change, model, summary, key, times = summarizeTi
   };
   const text = cut(safeText(summary.allText, key, [change]), SUMMARY_TEXT_LINES, SUMMARY_TEXT_CHARS);
   return [
-    `## Implementer: ${change}`,
+    `## ${role}: ${change}`,
     '',
     // A workflow input, typed by a maintainer: shown as inline code, with no backtick to close it.
     `Model: \`${model.replace(/[`\r\n]/g, '')}\``,

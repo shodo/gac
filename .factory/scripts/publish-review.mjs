@@ -1,0 +1,279 @@
+// Publishes the reviewer's review on the change's pull request, for factory-review.yml.
+//
+// Usage: node publish-review.mjs, from the root of a fresh checkout of the reviewed commit, with:
+//   REVIEW_DIR  the review artifact (review.json, from collect-review.mjs)
+//   PR          the pull request number
+//   COMMIT      the commit the reviewer reviewed (the pull request's head when the run started)
+//   BASE        where the branch left main (git merge-base), for the diff
+//   MAKE_CHECK_OUTCOME, SERVICE_TEST_OUTCOME  the results GitHub recorded for the two check jobs
+//               (success, failure, ...): what counts, not the exit codes in review.json, which
+//               come from a file of the review job
+//   CHANGE, MODEL, SECRET (the model API key, only to check that no text contains it)
+//   WRITE_TOKEN a token with pull-requests: write (the workflow's GITHUB_TOKEN)
+//
+// Runs in the publish job, which runs no code of the branch. review.json comes from the review
+// job, where the agent ran, and holds the checks' logs, written by the branch's code: everything
+// in it is untrusted. The agent's message
+// is parsed and validated here (parseReview): an unknown category, a path outside the repository
+// or a line that is not a number drops the finding. Agent text is redacted again, with the long
+// words of this checkout kept, and shown only inside code blocks, where GitHub renders no
+// @mention, link or HTML. Nothing the agent wrote is printed to the log.
+//
+// For now the review is a dry run: it is always posted as a COMMENT review, whatever the verdict,
+// and no label changes. A failed check makes the verdict request_changes whatever the agent says.
+// Findings on a line of the diff become comments on that line; the others go in the review body.
+
+import { readFileSync, appendFileSync, existsSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { git } from './lib/git.mjs';
+import { logError } from './lib/log.mjs';
+import { containsKey, redact, fence } from './lib/text.mjs';
+import { publicTokens } from './lib/public-tokens.mjs';
+
+export const CATEGORIES = ['spec', 'bug', 'design', 'test-missing', 'test-unclear', 'test-useless', 'scope', 'check'];
+// Findings the implementer cannot act on: defects of the specs or the design, which it may not
+// change. They are marked for a person.
+const FOR_A_PERSON = new Set(['design']);
+const VERDICTS = ['approve', 'request_changes'];
+const MAX_FINDINGS = 30;
+const MAX_FIELD_CHARS = 2000;
+const MAX_PATH_CHARS = 300;
+const MAX_BODY_CHARS = 60000;
+const LEFT_OUT = '[left out: it contained the API key]';
+const CHECK_TITLES = { 'make-check': 'make check', 'service-test': 'make service-test' };
+
+// The JSON object of the agent's final message: the last ```json block, or the whole message when
+// it is a bare object. { review } or { error }.
+export function extractJson(message) {
+  const blocks = [...message.matchAll(/```json[^\n]*\n([\s\S]*?)\n\s*```/g)];
+  const text = blocks.length > 0 ? blocks[blocks.length - 1][1] : message.trim();
+  try {
+    const value = JSON.parse(text);
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return { error: 'the final message is not a JSON object' };
+    return { review: value };
+  } catch {
+    return { error: 'the final message holds no valid JSON' };
+  }
+}
+
+const str = (value) => (typeof value === 'string' ? value.slice(0, MAX_FIELD_CHARS) : '');
+
+// A repository path: relative, no `..`, no backslash or control character.
+export function validPath(path) {
+  return typeof path === 'string' && path.length > 0 && path.length <= MAX_PATH_CHARS
+    && !path.startsWith('/') && !path.split('/').includes('..')
+    && !/[\\\u0000-\u001f]/.test(path);
+}
+
+// The review, validated: { verdict, summary, findings, dropped } or { error }.
+export function parseReview(message) {
+  const { review, error } = extractJson(message);
+  if (error) return { error };
+  if (!VERDICTS.includes(review.verdict)) return { error: 'the verdict is neither approve nor request_changes' };
+  const raw = Array.isArray(review.findings) ? review.findings : [];
+  const findings = [];
+  let dropped = 0;
+  for (const f of raw.slice(0, MAX_FINDINGS)) {
+    if (f === null || typeof f !== 'object' || !CATEGORIES.includes(f.category) || str(f.problem) === '') {
+      dropped += 1;
+      continue;
+    }
+    const finding = { category: f.category, requirement: str(f.requirement), problem: str(f.problem), fix: str(f.fix) };
+    if (f.path !== undefined && f.path !== null && f.path !== '') {
+      if (!validPath(f.path)) { dropped += 1; continue; }
+      finding.path = f.path;
+      if (f.line !== undefined && f.line !== null) {
+        if (!Number.isInteger(f.line) || f.line < 1) { dropped += 1; continue; }
+        finding.line = f.line;
+      }
+    }
+    findings.push(finding);
+  }
+  dropped += Math.max(0, raw.length - MAX_FINDINGS);
+  return { verdict: review.verdict, summary: str(review.summary), findings, dropped };
+}
+
+// The lines a review comment can be put on: the new side of the diff (added and context lines),
+// per file. A comment on any other line is refused by GitHub.
+export function commentableLines(diff) {
+  const lines = new Map();
+  let file = null;
+  let next = 0;
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('+++ ')) {
+      file = line.startsWith('+++ b/') ? line.slice(6) : null;
+      if (file !== null && !lines.has(file)) lines.set(file, new Set());
+      continue;
+    }
+    if (line.startsWith('--- ') || line.startsWith('diff --git ')) continue;
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (hunk) { next = Number(hunk[1]); continue; }
+    if (file === null || next === 0) continue;
+    if (line.startsWith('+') || line.startsWith(' ')) {
+      lines.get(file).add(next);
+      next += 1;
+    }
+  }
+  return lines;
+}
+
+// The checks that did not pass: a non-zero exit code, or no exit code (it did not run).
+export function failedChecks(checks) {
+  return (Array.isArray(checks) ? checks : [])
+    .filter((c) => c && Object.hasOwn(CHECK_TITLES, c.name) && c.exit !== 0)
+    .map((c) => ({ name: c.name, exit: Number.isInteger(c.exit) ? c.exit : null, log: typeof c.log === 'string' ? c.log : '' }));
+}
+
+// The checks with their exit code set from the result GitHub recorded for their job: success is 0; any other
+// outcome is the exit code of the file when it is not 0, else 1; a check with no outcome did not
+// run. The logs stay those of review.json.
+export function applyOutcomes(checks, outcomes) {
+  const byName = new Map((Array.isArray(checks) ? checks : []).filter((c) => c && typeof c.name === 'string').map((c) => [c.name, c]));
+  return Object.keys(CHECK_TITLES).map((name) => {
+    const check = byName.get(name) ?? {};
+    const outcome = outcomes[name];
+    const log = typeof check.log === 'string' ? check.log : '';
+    if (outcome === 'success') return { name, exit: 0, log };
+    if (!outcome || outcome === 'skipped' || outcome === 'cancelled') return { name, exit: null, log };
+    return { name, exit: Number.isInteger(check.exit) && check.exit !== 0 ? check.exit : 1, log };
+  });
+}
+
+// The verdict that counts: a failed check always asks for changes, an approval with findings too.
+// null when there is no usable review.
+export function decideVerdict(parsed, failed) {
+  if (failed.length > 0) return 'request_changes';
+  if (parsed.error) return null;
+  return parsed.findings.length > 0 ? 'request_changes' : parsed.verdict;
+}
+
+// One finding as markdown. Agent text only inside the code block.
+export function renderFinding(finding, safe, withPlace) {
+  const lines = [];
+  if (withPlace && finding.path) lines.push(`Where: ${finding.path}${finding.line ? `:${finding.line}` : ''}`);
+  if (finding.requirement) lines.push(`Requirement: ${finding.requirement}`);
+  lines.push(`Problem: ${finding.problem}`);
+  if (finding.fix) lines.push(`Fix: ${finding.fix}`);
+  const title = FOR_A_PERSON.has(finding.category) ? `**${finding.category}** (for a person: the specs or the design)` : `**${finding.category}**`;
+  return `${title}\n\n${fence(safe(lines.join('\n')))}`;
+}
+
+const VERDICT_TITLES = { approve: 'APPROVE', request_changes: 'REQUEST CHANGES' };
+
+// The review to post: { body, comments, verdict }.
+export function buildReview({ review, outcomes, commentable, key = '', keep = new Set(), change, model, runUrl }) {
+  const safe = (text) => (containsKey(text, key) ? LEFT_OUT : redact(text, keep));
+  const parsed = parseReview(typeof review.message === 'string' ? review.message : '');
+  const checks = applyOutcomes(review.checks, outcomes);
+  const failed = failedChecks(checks);
+  const verdict = decideVerdict(parsed, failed);
+  const steps = Number.isInteger(review.steps) ? review.steps : '-';
+  const cost = typeof review.cost_usd === 'number' && Number.isFinite(review.cost_usd) ? `$${review.cost_usd.toFixed(4)}` : '-';
+
+  const comments = [];
+  const elsewhere = [];
+  for (const finding of parsed.findings ?? []) {
+    if (finding.path && finding.line && commentable.get(finding.path)?.has(finding.line)) {
+      comments.push({ path: finding.path, line: finding.line, side: 'RIGHT', body: renderFinding(finding, safe, false) });
+    } else {
+      elsewhere.push(renderFinding(finding, safe, true));
+    }
+  }
+
+  const checkRows = checks.map((c) => `| \`${CHECK_TITLES[c.name]}\` | ${c.exit === 0 ? 'passed' : Number.isInteger(c.exit) ? `failed (exit ${c.exit})` : 'did not run'} |`);
+  const parts = [
+    `### Factory review \`${change}\`: ${verdict ? VERDICT_TITLES[verdict] : 'NO REVIEW'}`,
+    '',
+    'Dry run: posted as a comment, no label changes.',
+    '',
+    '| | |',
+    '|---|---|',
+    `| Run | [${runUrl.split('/').pop()}](${runUrl}) |`,
+    `| Model | \`${String(model).replace(/[`\r\n|]/g, '')}\` |`,
+    `| Agent steps | ${steps} |`,
+    `| Cost | ${cost} |`,
+    `| Findings | ${parsed.findings ? `${parsed.findings.length} (${comments.length} on diff lines)` : '-'} |`,
+    ...checkRows,
+    '',
+  ];
+  if (parsed.error) {
+    parts.push(`The reviewer's final message could not be used: ${parsed.error}. See the run's job summary.`, '');
+  } else {
+    parts.push('**Summary**', '', fence(safe(parsed.summary || '(none)')), '');
+    if (parsed.dropped > 0) parts.push(`${parsed.dropped} malformed finding(s) left out.`, '');
+  }
+  for (const check of failed) {
+    parts.push(`**\`${CHECK_TITLES[check.name]}\` failed**: the end of its log`, '', fence(safe(check.log || '(no output)')), '');
+  }
+  if (elsewhere.length > 0) parts.push('**Findings not on a line of the diff**', '', ...elsewhere.flatMap((f) => [f, '']));
+  let body = parts.join('\n');
+  if (body.length > MAX_BODY_CHARS) body = `${body.slice(0, MAX_BODY_CHARS)}\n\n[... cut ...]`;
+  return { body, comments, verdict };
+}
+
+// The comments folded into the body, for when GitHub refuses one of them.
+export function foldComments(body, comments) {
+  if (comments.length === 0) return body;
+  const folded = comments.map((c) => `\`${c.path}:${c.line}\`\n\n${c.body}`);
+  return `${body}\n**Findings on lines of the diff**\n\n${folded.join('\n\n')}\n`;
+}
+
+// --- I/O ----------------------------------------------------------------------------------------
+
+const API = 'https://api.github.com';
+
+async function github(path, token, init = {}) {
+  const res = await fetch(`${API}${path}`, {
+    ...init,
+    headers: {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${token}`,
+      'X-GitHub-Api-Version': '2022-11-28',
+      ...(init.headers ?? {}),
+    },
+  });
+  if (!res.ok) throw new Error(`GitHub API ${init.method ?? 'GET'} ${path}: HTTP ${res.status}`);
+  return res.json();
+}
+
+async function main() {
+  const env = process.env;
+  const file = `${env.REVIEW_DIR}/review.json`;
+  let review = {};
+  try {
+    review = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  } catch {
+    review = {};
+  }
+  if (review === null || typeof review !== 'object') review = {};
+  const diff = git(['diff', '--no-color', '--no-ext-diff', env.BASE, env.COMMIT]);
+  const { body, comments, verdict } = buildReview({
+    review,
+    outcomes: { 'make-check': env.MAKE_CHECK_OUTCOME, 'service-test': env.SERVICE_TEST_OUTCOME },
+    commentable: commentableLines(diff),
+    key: env.SECRET ?? '',
+    keep: new Set([env.CHANGE, ...publicTokens()]),
+    change: env.CHANGE,
+    model: env.MODEL ?? '',
+    runUrl: `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`,
+  });
+  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, foldComments(body, comments));
+
+  const path = `/repos/${env.GITHUB_REPOSITORY}/pulls/${env.PR}/reviews`;
+  const post = (payload) => github(path, env.WRITE_TOKEN, { method: 'POST', body: JSON.stringify({ commit_id: env.COMMIT, event: 'COMMENT', ...payload }) });
+  try {
+    await post({ body, comments });
+  } catch (err) {
+    if (comments.length === 0) throw err;
+    console.log(`::warning::posting the line comments failed (${err.message}): posting them in the review body`);
+    await post({ body: foldComments(body, comments) });
+  }
+  console.log(`posted the review on pull request #${env.PR}: verdict ${verdict ?? 'none'}, ${comments.length} line comment(s)`);
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  main().catch((err) => {
+    logError(`publishing the review failed: ${err.message}`);
+    process.exit(1);
+  });
+}
