@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  extractJson, validPath, parseReview, commentableLines, failedChecks, applyOutcomes, decideVerdict, buildReview, foldComments,
+  extractJson, validPath, parseReview, commentableLines, unquotePath, unexamined, failedChecks, applyOutcomes, decideVerdict, buildReview, foldComments,
 } from './publish-review.mjs';
 
 const KEY = 'zen-key-0123456789abcdefghijklmnop';
@@ -237,4 +237,64 @@ test('buildReview marks design findings for a person', () => {
   // Assert
   assert.equal(verdict, 'request_changes');
   assert.match(body, /\*\*design\*\* \(for a person: the specs or the design\)/);
+});
+
+test('parseReview keeps the valid paths of examined', () => {
+  // SUT
+  const parsed = parseReview(message({ verdict: 'approve', examined: ['a.go', '../x', 42, 'b_test.go'], findings: [] }));
+  // Assert
+  assert.deepEqual(parsed.examined, ['a.go', 'b_test.go']);
+});
+
+// The OpenSpec files are read to compare specs and design, not as code: they are not counted.
+test('unexamined lists the files of the diff not read in full, except the OpenSpec ones', () => {
+  // SUT and Assert
+  assert.deepEqual(unexamined(['b.go', 'a.go', 'openspec/changes/x/design.md'], ['b.go']), ['a.go']);
+});
+
+// Git quotes names with special characters in diff headers: a finding on such a file must still
+// find its lines.
+test('commentableLines reads quoted file names', () => {
+  // Setup
+  const diff = ['--- /dev/null', '+++ "b/dir/a\\tb \\"q\\".go"', '@@ -0,0 +1 @@', '+package a'].join('\n');
+  // SUT
+  const lines = commentableLines(diff);
+  // Assert
+  assert.deepEqual([...lines.keys()], ['dir/a\tb "q".go']);
+});
+
+test('unquotePath decodes octal bytes and leaves plain paths alone', () => {
+  // SUT and Assert
+  assert.equal(unquotePath('"b/caf\\303\\251.go"'), 'b/café.go');
+  assert.equal(unquotePath('b/plain.go'), 'b/plain.go');
+});
+
+// A binary file has no +++ header: it must still count as a file to read.
+test('buildReview counts files to read from the changed files, not from the patch', () => {
+  // Setup
+  const review = { checks: PASSED, message: message({ verdict: 'approve', summary: 's', examined: ['a.go'], findings: [] }) };
+  // SUT
+  const { body } = build(review, { commentable: new Map([['a.go', new Set()]]), changedFiles: ['a.go', 'logo.png'] });
+  // Assert
+  assert.match(body, /\| Files read in full \| 1 of 2 \|/);
+  assert.match(body, /logo\.png/);
+});
+
+// A review that skipped files must show it, so that a short review is not taken for a clean one.
+test('buildReview shows how many files were read in full and which were not', () => {
+  // Setup
+  const commentable = new Map([['a.go', new Set()], ['a_test.go', new Set()], ['openspec/changes/add-x/specs/x.md', new Set()]]);
+  const review = { checks: PASSED, message: message({ verdict: 'approve', summary: 's', examined: ['a.go'], findings: [] }) };
+  // SUT
+  const { body } = build(review, { commentable });
+  // Assert
+  assert.match(body, /\| Files read in full \| 1 of 2 \|/);
+  assert.match(body, /did not read in full\*\*\n\n```text\na_test\.go\n```/);
+});
+
+test('buildReview shows no coverage line when the review is unusable', () => {
+  // SUT
+  const { body } = build({ checks: PASSED, message: 'no json' }, { commentable: new Map([['a.go', new Set()]]) });
+  // Assert
+  assert.doesNotMatch(body, /Files read in full/);
 });

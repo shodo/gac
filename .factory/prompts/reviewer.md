@@ -22,6 +22,39 @@ is everything from `${BASE}` (where the branch left `main`) to `HEAD`: see it wi
    you are the first to see them. For every failure, find the cause in the code and report it as
    a finding, with the failing test and what to change.
 
+## How to review
+
+Review the whole change, in this order, and do not stop at the first finding: a review that
+reports one problem and misses the others costs a round for each of them. There is no limit on
+the number of findings.
+
+1. List the files the change touches: `git diff --stat ${BASE} HEAD`.
+2. Specs against design: read each requirement and scenario of the delta specs next to
+   `design.md` and `proposal.md`. Note every place where they disagree, leave a case open, or
+   where the design calls something tentative that the specs make a requirement.
+3. Specs against code and tests: for each requirement and scenario, find the code that implements
+   it and the test that covers it.
+4. Every production file of the diff, read in full, not only its changed lines: apply question 2
+   below to each function the change adds or touches.
+5. Concurrency and data integrity, for every operation of the change that writes data:
+   - list the invariants the specs and the design promise about the stored data: limits,
+     uniqueness, references between rows, all-or-nothing updates, values that must agree;
+   - for each, name what enforces it: a database constraint, a transaction, a lock, a check in
+     the code. A check in the code alone does not hold under concurrency;
+   - interleave two of these operations on the same data (and one of them with a delete), step
+     by step, at the isolation level the code uses: can the invariant break, can an update be
+     lost, can the caller get a wrong answer?
+   - make the operation fail halfway (an error from the database, a cancelled context): what is
+     left stored?
+   - check that a lock or a transaction covers every read the decision depends on and every write,
+     and that it blocks nothing it does not need to.
+   Report what breaks as **bug**, or as **design** when the specs or the design leave the
+   invariant unprotected. A test that should prove one of these guarantees and cannot fail is
+   **test-useless**.
+6. Every test file of the diff, read in full: for each test, apply the test criteria below, and in
+   particular ask which change to the code would make it fail.
+7. Only then write your findings.
+
 ## What to look for
 
 Ask three questions, not only the first:
@@ -61,9 +94,20 @@ Report only these:
 - **test-unclear**: a test that does not separate preparation, the call to the code under test and
   the assertions with the comments `// Setup`, `// SUT` and `// Assert`, or that has no short
   comment saying what it checks and why.
-- **test-useless**: a test that only checks a guarantee of Go or of its standard library, not the
-  code of the change. For example, a test that three errors made with `errors.New` are told apart
-  by `errors.Is`.
+- **test-useless**: a test that cannot fail for the reason it exists. For each test, name the
+  change to the code that would make it fail. If there is none, or if removing the mechanism the
+  test claims to verify (a copy, a validation, a lock, a transaction, an error check) would leave
+  it passing, the test proves nothing. Typical cases:
+  - it only checks a guarantee of Go or of its standard library, for example that three errors
+    made with `errors.New` are told apart by `errors.Is`;
+  - it compares a value with itself through shared state, for example two slices with the same
+    backing array;
+  - a concurrency test whose goroutines may run one after the other: unless the test makes sure
+    the second operation is in progress while the first holds its lock, the code without the
+    lock passes too;
+  - it asserts on what the test set up, not on what the code did.
+
+  Say which change to the code would pass the test unnoticed, and how to make the test catch it.
 - **scope**: a change that no task asks for, or a task left unticked in `tasks.md`.
 - **check**: a check in `${CHECKS}/` that failed, with its cause.
 
@@ -92,6 +136,10 @@ code block, and nothing else:
 {
   "verdict": "request_changes",
   "summary": "Two scenarios of the attribute spec have no test; the service tests fail on an empty value.",
+  "examined": [
+    "internal/authz/infra/postgres/resource_repository.go",
+    "internal/authz/infra/postgres/resource_repository_db_test.go"
+  ],
   "findings": [
     {
       "category": "check",
@@ -107,6 +155,8 @@ code block, and nothing else:
 
 - `verdict`: `approve` when you have no finding, `request_changes` otherwise.
 - `summary`: one or two sentences on the state of the change.
+- `examined`: every file of the diff you read in full (steps 4 and 6), by its path. The review
+  shows which files of the diff are missing from this list.
 - `findings`: the list, empty when you approve. In each finding:
   - `category`: one of the categories above;
   - `path` and `line`: the file and the line, in `HEAD`, where the fix goes; leave `line` out when
