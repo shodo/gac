@@ -11,6 +11,8 @@ data wrong or give a caller a wrong answer? Categories: **bug**, **design**, **t
    step, at the isolation level the code uses (PostgreSQL's default is READ COMMITTED). Can the
    invariant break, can an update be lost, can the caller get a wrong answer or a wrong status
    code?
+   For what each lock blocks and which statements take which lock, read
+   `${REFERENCE}/postgres-locks.md`.
 5. Make each operation fail halfway (an error from the database, a cancelled context): what is
    left stored?
 6. For each lock and transaction: does it cover every read the decision depends on and every

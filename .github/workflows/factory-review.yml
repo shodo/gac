@@ -299,6 +299,9 @@ jobs:
           # The common prompt with this pass's part in place of the ${FOCUS} line, then the
           # validated change name, the merge base (a commit id), the checks directory and the
           # pass title (PASS comes from the matrix above: only known pass names, see setup).
+          # The reference documents the prompts point at (${REFERENCE}), from main as well.
+          mkdir -p "$RUNNER_TEMP/reference"
+          git archive "$GITHUB_SHA" .factory/prompts/reference | tar -x --strip-components=3 -C "$RUNNER_TEMP/reference"
           git show "$GITHUB_SHA:.factory/prompts/reviewer-passes/$PASS.md" > "$RUNNER_TEMP/focus.md"
           case "$PASS" in
             spec) title="specs and design" ;;
@@ -313,7 +316,7 @@ jobs:
           esac
           git show "$GITHUB_SHA:.factory/prompts/reviewer.md" \
             | awk -v focus="$RUNNER_TEMP/focus.md" '$0 == "${FOCUS}" { while ((getline line < focus) > 0) print line; next } { print }' \
-            | sed -e "s/\${CHANGE}/$CHANGE/g" -e "s/\${BASE}/$BASE/g" -e "s|\${CHECKS}|$RUNNER_TEMP/checks|g" -e "s/\${PASS_TITLE}/$title/g" \
+            | sed -e "s/\${CHANGE}/$CHANGE/g" -e "s/\${BASE}/$BASE/g" -e "s|\${CHECKS}|$RUNNER_TEMP/checks|g" -e "s/\${PASS_TITLE}/$title/g" -e "s|\${REFERENCE}|$RUNNER_TEMP/reference|g" \
             > "$RUNNER_TEMP/prompt.md"
           echo "::group::effective config"
           opencode debug config || true
@@ -427,9 +430,11 @@ jobs:
           mkdir -p "$HOME/.config/opencode"
           git show "$GITHUB_SHA:.factory/opencode/reviewer.jsonc" > "$HOME/.config/opencode/opencode.jsonc"
           chmod 444 "$HOME/.config/opencode/opencode.jsonc"
+          mkdir -p "$RUNNER_TEMP/reference"
+          git archive "$GITHUB_SHA" .factory/prompts/reference | tar -x --strip-components=3 -C "$RUNNER_TEMP/reference"
           git show "$GITHUB_SHA:.factory/prompts/reviewer-verify.md" \
             | sed -e "s/\${CHANGE}/$CHANGE/g" -e "s/\${BASE}/$BASE/g" \
-                  -e "s|\${FINDINGS}|$RUNNER_TEMP/findings.json|g" -e "s|\${GOROOT_SRC}|$GOROOT_SRC_DIR|g" -e "s|\${GOMODCACHE}|$GOMODCACHE_DIR|g" \
+                  -e "s|\${FINDINGS}|$RUNNER_TEMP/findings.json|g" -e "s|\${GOROOT_SRC}|$GOROOT_SRC_DIR|g" -e "s|\${GOMODCACHE}|$GOMODCACHE_DIR|g" -e "s|\${REFERENCE}|$RUNNER_TEMP/reference|g" \
             > "$RUNNER_TEMP/prompt.md"
           echo "::group::effective config"
           opencode debug config || true

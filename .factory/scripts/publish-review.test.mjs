@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   extractJson, validPath, parseReview, commentableLines, unquotePath, unexamined, failedChecks, applyOutcomes, decideVerdict,
-  buildReview, foldComments, filesForPass, mergeFindings, isTestFile, parseVerdicts, applyVerdicts,
+  buildReview, foldComments, filesForPass, mergeFindings, isTestFile, parseVerdicts, applyVerdicts, renderFinding,
 } from './publish-review.mjs';
 
 const KEY = 'zen-key-0123456789abcdefghijklmnop';
@@ -363,7 +363,7 @@ test('parseReview keeps a valid severity and defaults to blocking', () => {
 test('parseVerdicts keeps valid verdicts only', () => {
   // SUT
   const { verdicts } = parseVerdicts(verifierMessage([
-    { id: 1, outcome: 'rejected', severity: 'minor', reason: 'documented' },
+    { id: 1, outcome: 'rejected', severity: 'minor', reason: 'documented', evidence: 'lib.go:10' },
     { id: 2, outcome: 'maybe' },
     { id: 9, outcome: 'confirmed' },
     { id: 1, outcome: 'confirmed' },
@@ -419,7 +419,7 @@ test('buildReview applies the verification and lists the rejected findings apart
     cost_usd: 0.02,
     message: verifierMessage([
       { id: 1, outcome: 'confirmed', severity: 'blocking', reason: 'checked' },
-      { id: 2, outcome: 'rejected', severity: 'minor', reason: 'the library documents it' },
+      { id: 2, outcome: 'rejected', severity: 'minor', reason: 'the library documents it', evidence: 'pgx/tx.go:256' },
     ]),
   };
   // SUT
@@ -428,9 +428,10 @@ test('buildReview applies the verification and lists the rejected findings apart
   assert.equal(verdict, 'request_changes');
   assert.equal(comments.length, 1);
   assert.match(comments[0].body, /· other code pass · confirmed/);
-  assert.match(body, /1 confirmed, 0 reframed, 1 rejected/);
+  assert.match(body, /1 confirmed, 0 reframed, 1 rejected, 0 merged as duplicates/);
   assert.match(body, /<details><summary>Findings rejected by verification<\/summary>/);
   assert.match(body, /Rejected because: the library documents it/);
+  assert.match(body, /Evidence: pgx\/tx\.go:256/);
   assert.match(body, /\| verification \| 5 \| \$0\.0200 \| 1 rejected \|/);
 });
 
@@ -473,4 +474,47 @@ test('buildReview with no passes given never approves', () => {
   const { verdict } = buildReview({ reviews: { spec: clean() }, outcomes: OK, commentable: new Map(), change: 'add-x', model: 'm', runUrl: 'https://x/runs/1' });
   // Assert
   assert.equal(verdict, null);
+});
+
+// A rejection the verifier cannot back with evidence must not hide the finding.
+test('parseVerdicts ignores a rejection without evidence and a duplicate of a later id', () => {
+  // SUT
+  const { verdicts } = parseVerdicts(verifierMessage([
+    { id: 1, outcome: 'rejected', reason: 'I disagree' },
+    { id: 2, outcome: 'duplicate', duplicate_of: 3 },
+    { id: 3, outcome: 'duplicate', duplicate_of: 1 },
+  ]), 3);
+  // Assert
+  assert.deepEqual([...verdicts.keys()], [3]);
+  assert.equal(verdicts.get(3).duplicateOf, 1);
+});
+
+test('applyVerdicts merges a duplicate into the finding it repeats, with its pass', () => {
+  // Setup
+  const findings = [
+    finding({ problem: 'a', severity: 'blocking', pass: 'concurrency' }),
+    finding({ problem: 'a again', severity: 'blocking', pass: 'tests' }),
+  ];
+  const verdicts = new Map([[2, { outcome: 'duplicate', duplicateOf: 1, severity: null, reason: 'same test' }]]);
+  // SUT
+  const { kept, duplicates } = applyVerdicts(findings, verdicts);
+  // Assert
+  assert.equal(duplicates, 1);
+  assert.deepEqual(kept.map((f) => [f.problem, f.alsoBy]), [['a', ['tests']]]);
+  assert.match(renderFinding(kept[0], (t) => t, false), /concurrency and data integrity, tests passes/);
+});
+
+test('applyVerdicts keeps a duplicate whose original was rejected', () => {
+  // Setup
+  const findings = [finding({ problem: 'a', severity: 'blocking', pass: 'code' }), finding({ problem: 'b', severity: 'blocking', pass: 'tests' })];
+  const verdicts = new Map([
+    [1, { outcome: 'rejected', reason: 'false', evidence: 'x.go:1' }],
+    [2, { outcome: 'duplicate', duplicateOf: 1, severity: null, reason: 'same' }],
+  ]);
+  // SUT
+  const { kept, rejected, duplicates } = applyVerdicts(findings, verdicts);
+  // Assert
+  assert.equal(duplicates, 0);
+  assert.deepEqual(kept.map((f) => f.problem), ['b']);
+  assert.deepEqual(rejected.map((f) => f.problem), ['a']);
 });
