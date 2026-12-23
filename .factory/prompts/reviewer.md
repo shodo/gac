@@ -19,74 +19,27 @@ is everything from `${BASE}` (where the branch left `main`) to `HEAD`: see it wi
      the gac image and PostgreSQL, and the adapter tests).
 
    An exit code other than `0` is a failed check. The implementer does not run the service tests:
-   you are the first to see them. For every failure, find the cause in the code and report it as
-   a finding, with the failing test and what to change.
+   the review is the first to see them. The code pass reports every failure with its cause.
 
-## How to review
+## Your pass
 
-Review the whole change, in this order, and do not stop at the first finding: a review that
-reports one problem and misses the others costs a round for each of them. There is no limit on
-the number of findings.
+The review is split into four passes, each made by its own reviewer at the same time: specs and
+design, code, concurrency and data integrity, tests. Yours is the **${PASS_TITLE}** pass. The
+other reviewers cover the rest: report only the findings of your pass, but go through it in full
+and do not stop at the first finding. A review that reports one problem and misses the others
+costs a round for each of them. There is no limit on the number of findings.
 
-1. List the files the change touches: `git diff --stat ${BASE} HEAD`.
-2. Specs against design: read each requirement and scenario of the delta specs next to
-   `design.md` and `proposal.md`. Note every place where they disagree, leave a case open, or
-   where the design calls something tentative that the specs make a requirement.
-3. Specs against code and tests: for each requirement and scenario, find the code that implements
-   it and the test that covers it.
-4. Every production file of the diff, read in full, not only its changed lines: apply question 2
-   below to each function the change adds or touches.
-5. Concurrency and data integrity, for every operation of the change that writes data:
-   - list the invariants the specs and the design promise about the stored data: limits,
-     uniqueness, references between rows, all-or-nothing updates, values that must agree;
-   - for each, name what enforces it: a database constraint, a transaction, a lock, a check in
-     the code. A check in the code alone does not hold under concurrency;
-   - interleave two of these operations on the same data (and one of them with a delete), step
-     by step, at the isolation level the code uses: can the invariant break, can an update be
-     lost, can the caller get a wrong answer?
-   - make the operation fail halfway (an error from the database, a cancelled context): what is
-     left stored?
-   - check that a lock or a transaction covers every read the decision depends on and every write,
-     and that it blocks nothing it does not need to.
-   Report what breaks as **bug**, or as **design** when the specs or the design leave the
-   invariant unprotected. A test that should prove one of these guarantees and cannot fail is
-   **test-useless**.
-6. Every test file of the diff, read in full: for each test, apply the test criteria below, and in
-   particular ask which change to the code would make it fail.
-7. Only then write your findings.
+${FOCUS}
 
-## What to look for
+## Categories
 
-Ask three questions, not only the first:
-
-1. Does the code do what the specs and the design say?
-2. Is the code correct on its own? Code can match every scenario and still be wrong. Try to break
-   it: for each function the change adds or touches, think of the inputs and situations no
-   scenario mentions, and follow what the code does with them:
-   - empty, missing, `null`, zero, negative, maximum and just-over-maximum values; Unicode,
-     case and whitespace; duplicates;
-   - two requests at the same time on the same data: lost updates, check-then-act races,
-     transactions that do not cover every write, isolation;
-   - a failure halfway: an error from the database or from a later step, a context cancelled or
-     timed out; what is left written, what the caller is told;
-   - errors: ignored, swallowed, wrapped so that `errors.Is` no longer matches, mapped to the
-     wrong status code, or leaking internal details to the caller;
-   - resources not closed (rows, transactions, bodies), unbounded input or memory, queries run
-     once per item;
-   - SQL built from strings, input used without validation.
-3. Is the change itself sound? The specs and the design can be wrong too: two requirements that
-   contradict each other, a case they leave undefined, or behaviour that would be a defect even
-   if implemented exactly as written (data that can be lost or corrupted, an operation that
-   cannot be made safe under concurrency, a security hole, an API that cannot be used
-   correctly).
-
-Report only these:
+Every finding has one of these categories (your pass says which ones it uses):
 
 - **spec**: a requirement or scenario of the delta specs that the code does not implement, or
   implements differently.
-- **bug**: code that is wrong whatever the spec says (question 2). Name the input or the
-  sequence of events that breaks it, and what happens.
-- **design**: a defect in the specs or the design themselves (question 3). Point `path` and
+- **bug**: code that is wrong whatever the spec says. Name the input or the sequence of events that
+  breaks it, and what happens.
+- **design**: a defect in the specs or the design themselves. Point `path` and
   `line` at the requirement or decision in `openspec/changes/${CHANGE}/`, say what goes wrong
   and with which input or sequence of events, and in `fix` what the specs or the design should
   say instead. The implementer may not change them: a person reads these findings.
@@ -155,8 +108,8 @@ code block, and nothing else:
 
 - `verdict`: `approve` when you have no finding, `request_changes` otherwise.
 - `summary`: one or two sentences on the state of the change.
-- `examined`: every file of the diff you read in full (steps 4 and 6), by its path. The review
-  shows which files of the diff are missing from this list.
+- `examined`: every file you read in full, by its path. For the code and tests passes, the review
+  shows which files of the diff your pass had to read and are missing from this list.
 - `findings`: the list, empty when you approve. In each finding:
   - `category`: one of the categories above;
   - `path` and `line`: the file and the line, in `HEAD`, where the fix goes; leave `line` out when

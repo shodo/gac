@@ -77,7 +77,7 @@ function main() {
   const checks = CHECKS.map((name) => checkResult(checksDir, name));
 
   if (env.GITHUB_STEP_SUMMARY) {
-    appendFileSync(env.GITHUB_STEP_SUMMARY, renderSummary({ change, model: env.MODEL ?? '', summary, key, times, role: 'Reviewer' }));
+    appendFileSync(env.GITHUB_STEP_SUMMARY, renderSummary({ change, model: env.MODEL ?? '', summary, key, times, role: env.PASS ? `Reviewer, ${env.PASS} pass` : 'Reviewer' }));
   }
   mkdirSync(outDir, { recursive: true });
   writeFileSync(join(outDir, 'review.json'), `${JSON.stringify(reviewFile({ summary, checks, key, keep }))}\n`);

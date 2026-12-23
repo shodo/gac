@@ -3,7 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  extractJson, validPath, parseReview, commentableLines, unquotePath, unexamined, failedChecks, applyOutcomes, decideVerdict, buildReview, foldComments,
+  extractJson, validPath, parseReview, commentableLines, unquotePath, unexamined, failedChecks, applyOutcomes, decideVerdict,
+  buildReview, foldComments, filesForPass, mergeFindings, isTestFile,
 } from './publish-review.mjs';
 
 const KEY = 'zen-key-0123456789abcdefghijklmnop';
@@ -11,8 +12,13 @@ const PASSED = [{ name: 'make-check', exit: 0, log: '' }, { name: 'service-test'
 const finding = (extra = {}) => ({ category: 'bug', problem: 'the error is ignored', fix: 'return it', ...extra });
 const message = (review) => `Done.\n\n\`\`\`json\n${JSON.stringify(review)}\n\`\`\``;
 const OK = { 'make-check': 'success', 'service-test': 'success' };
+// A pass that found nothing.
+const clean = (examined = []) => ({ steps: 2, cost_usd: 0.01, checks: PASSED, message: message({ verdict: 'approve', summary: 'clean', examined, findings: [] }) });
+// A review where `review` is the code pass and the other passes found nothing.
 const build = (review, extra = {}) => buildReview({
-  review, outcomes: OK, commentable: new Map(), change: 'add-x', model: 'opencode/m', runUrl: 'https://github.com/o/r/actions/runs/7', ...extra,
+  reviews: { spec: clean(), code: review, concurrency: clean(), tests: clean(), ...(extra.reviews ?? {}) },
+  outcomes: OK, commentable: new Map(), change: 'add-x', model: 'opencode/m', runUrl: 'https://github.com/o/r/actions/runs/7',
+  ...Object.fromEntries(Object.entries(extra).filter(([k]) => k !== 'reviews')),
 });
 
 // The agent may write text before its block; the last block is the answer.
@@ -106,15 +112,24 @@ test('failedChecks reports failed and missing checks, not passed ones', () => {
   assert.equal(failedChecks([{ name: 'make-check', exit: null }])[0].exit, null);
 });
 
-// The deterministic checks win over the agent: it cannot approve a change whose tests fail.
-test('decideVerdict asks for changes when a check failed, even on an approval', () => {
+// The deterministic checks win over the agents: they cannot approve a change whose tests fail.
+test('decideVerdict asks for changes when a check failed, even on approvals', () => {
   // Setup
   const approve = { verdict: 'approve', findings: [] };
   // SUT and Assert
-  assert.equal(decideVerdict(approve, [{ name: 'service-test' }]), 'request_changes');
-  assert.equal(decideVerdict(approve, []), 'approve');
-  assert.equal(decideVerdict({ verdict: 'approve', findings: [finding()] }, []), 'request_changes');
-  assert.equal(decideVerdict({ error: 'x' }, []), null);
+  assert.equal(decideVerdict([approve, approve], [{ name: 'service-test' }]), 'request_changes');
+  assert.equal(decideVerdict([approve, approve], []), 'approve');
+  assert.equal(decideVerdict([approve, { verdict: 'approve', findings: [finding()] }], []), 'request_changes');
+});
+
+// A pass without result must not turn a partial review into an approval.
+test('decideVerdict approves only when every pass gave a clean review', () => {
+  // Setup
+  const approve = { verdict: 'approve', findings: [] };
+  // SUT and Assert
+  assert.equal(decideVerdict([approve, { error: 'x' }], []), null);
+  assert.equal(decideVerdict([{ verdict: 'approve', findings: [finding()] }, { error: 'x' }], []), 'request_changes');
+  assert.equal(decideVerdict([{ error: 'x' }], []), null);
 });
 
 test('buildReview puts findings on diff lines as comments, the others in the body', () => {
@@ -130,11 +145,12 @@ test('buildReview puts findings on diff lines as comments, the others in the bod
   // Assert
   assert.equal(verdict, 'request_changes');
   assert.deepEqual(comments.map((c) => [c.path, c.line, c.side]), [['a.go', 2, 'RIGHT']]);
+  assert.match(comments[0].body, /\*\*bug\*\* · code pass/);
   assert.match(body, /Where: a\.go:99/);
   assert.match(body, /REQUEST CHANGES/);
 });
 
-// The body names the failed check and shows the end of its log, whatever the agent said.
+// The body names the failed check and shows the end of its log, whatever the agents said.
 test('buildReview reports a failed check with its log', () => {
   // Setup
   const review = {
@@ -169,14 +185,35 @@ test('buildReview redacts agent text but keeps public words, and leaves out the 
   assert.match(body, /TestAttributesRejectTooMany ignores \[redacted\]/);
 });
 
-test('buildReview reports a message that holds no review', () => {
+test('buildReview reports a pass whose message holds no review, and calls the review incomplete', () => {
   // SUT
   const { body, verdict, comments } = build({ checks: PASSED, message: 'I could not finish.' });
   // Assert
   assert.equal(verdict, null);
   assert.equal(comments.length, 0);
-  assert.match(body, /NO REVIEW/);
-  assert.match(body, /could not be used/);
+  assert.match(body, /INCOMPLETE/);
+  assert.match(body, /\*\*code\*\*\n\nNo usable result/);
+});
+
+// A pass whose job failed leaves no review.json: the review says so.
+test('buildReview reports a missing pass', () => {
+  // SUT
+  const { body, verdict } = buildReview({
+    reviews: { spec: clean(), code: clean(), tests: clean() },
+    outcomes: OK, commentable: new Map(), change: 'add-x', model: 'm', runUrl: 'https://x/runs/1',
+  });
+  // Assert
+  assert.equal(verdict, null);
+  assert.match(body, /\| concurrency and data integrity \| - \| - \| no result \|/);
+  assert.match(body, /the pass left no result/);
+});
+
+test('buildReview approves when every pass is clean, and adds up steps and cost', () => {
+  // SUT
+  const { body, verdict } = build(clean());
+  // Assert
+  assert.equal(verdict, 'approve');
+  assert.match(body, /\| \*\*total\*\* \| 8 \| \$0\.0400 \| 0 \|/);
 });
 
 // Agent text cannot break out of its code block to render a mention or a link.
@@ -215,28 +252,18 @@ test('applyOutcomes marks a check without outcome as not run', () => {
   assert.deepEqual(checks.map((c) => [c.name, c.exit]), [['make-check', null], ['service-test', 2]]);
 });
 
-test('buildReview asks for changes when the recorded outcome failed, whatever the files say', () => {
-  // Setup
-  const review = { checks: PASSED, message: message({ verdict: 'approve', summary: 'fine', findings: [] }) };
-  // SUT
-  const { verdict, body } = build(review, { outcomes: { 'make-check': 'success', 'service-test': 'failure' } });
-  // Assert
-  assert.equal(verdict, 'request_changes');
-  assert.match(body, /failed \(exit 1\)/);
-});
-
 // The implementer may not change the specs: a design finding must say it is for a person.
 test('buildReview marks design findings for a person', () => {
   // Setup
-  const review = {
+  const spec = {
     checks: PASSED,
     message: message({ verdict: 'request_changes', summary: 's', findings: [finding({ category: 'design', path: 'openspec/changes/add-x/design.md', line: 4 })] }),
   };
   // SUT
-  const { body, verdict } = build(review);
+  const { body, verdict } = build(clean(), { reviews: { spec } });
   // Assert
   assert.equal(verdict, 'request_changes');
-  assert.match(body, /\*\*design\*\* \(for a person: the specs or the design\)/);
+  assert.match(body, /\*\*design\*\* \(for a person: the specs or the design\) · specs and design pass/);
 });
 
 test('parseReview keeps the valid paths of examined', () => {
@@ -269,32 +296,53 @@ test('unquotePath decodes octal bytes and leaves plain paths alone', () => {
   assert.equal(unquotePath('b/plain.go'), 'b/plain.go');
 });
 
+test('isTestFile and filesForPass split production files from tests', () => {
+  // Setup
+  const changed = ['a.go', 'a_test.go', 'service-tests/x.go', 'migrations/00003_x.sql', 'openspec/changes/x/specs/s.md'];
+  // SUT and Assert
+  assert.equal(isTestFile('service-tests/x.go'), true);
+  assert.deepEqual(filesForPass('code', changed), ['a.go', 'migrations/00003_x.sql']);
+  assert.deepEqual(filesForPass('tests', changed), ['a_test.go', 'service-tests/x.go']);
+  assert.equal(filesForPass('spec', changed), null);
+});
+
+// Two passes may report the same problem at the same place: it shows once, from the first pass.
+test('mergeFindings drops a finding repeated at the same place and category', () => {
+  // Setup
+  const same = finding({ path: 'a.go', line: 3, category: 'test-useless' });
+  const parsedByPass = {
+    concurrency: { findings: [same, finding()] },
+    tests: { findings: [same, finding({ path: 'a.go', line: 3, category: 'test-unclear' })] },
+    spec: { error: 'x' },
+  };
+  // SUT
+  const merged = mergeFindings(parsedByPass);
+  // Assert
+  assert.deepEqual(merged.map((f) => [f.pass, f.category, f.line]), [
+    ['concurrency', 'test-useless', 3], ['concurrency', 'bug', undefined], ['tests', 'test-unclear', 3],
+  ]);
+});
+
 // A binary file has no +++ header: it must still count as a file to read.
-test('buildReview counts files to read from the changed files, not from the patch', () => {
+test('buildReview counts the code pass files from the changed files, not from the patch', () => {
   // Setup
   const review = { checks: PASSED, message: message({ verdict: 'approve', summary: 's', examined: ['a.go'], findings: [] }) };
   // SUT
   const { body } = build(review, { commentable: new Map([['a.go', new Set()]]), changedFiles: ['a.go', 'logo.png'] });
   // Assert
-  assert.match(body, /\| Files read in full \| 1 of 2 \|/);
+  assert.match(body, /\| code \| - \| - \| 0 \| 1 of 2 \|/);
   assert.match(body, /logo\.png/);
 });
 
-// A review that skipped files must show it, so that a short review is not taken for a clean one.
-test('buildReview shows how many files were read in full and which were not', () => {
+// A pass that skipped files must show it, so that a short review is not taken for a clean one.
+test('buildReview shows per pass how many of its files were read in full', () => {
   // Setup
-  const commentable = new Map([['a.go', new Set()], ['a_test.go', new Set()], ['openspec/changes/add-x/specs/x.md', new Set()]]);
-  const review = { checks: PASSED, message: message({ verdict: 'approve', summary: 's', examined: ['a.go'], findings: [] }) };
+  const changedFiles = ['a.go', 'a_test.go', 'b_test.go', 'openspec/changes/add-x/specs/x.md'];
+  const tests = clean(['a_test.go']);
   // SUT
-  const { body } = build(review, { commentable });
+  const { body } = build(clean(['a.go']), { changedFiles, reviews: { tests } });
   // Assert
-  assert.match(body, /\| Files read in full \| 1 of 2 \|/);
-  assert.match(body, /did not read in full\*\*\n\n```text\na_test\.go\n```/);
-});
-
-test('buildReview shows no coverage line when the review is unusable', () => {
-  // SUT
-  const { body } = build({ checks: PASSED, message: 'no json' }, { commentable: new Map([['a.go', new Set()]]) });
-  // Assert
-  assert.doesNotMatch(body, /Files read in full/);
+  assert.match(body, /\| code \| 2 \| \$0\.0100 \| 0 \| 1 of 1 \|/);
+  assert.match(body, /\| tests \| 2 \| \$0\.0100 \| 0 \| 1 of 2 \|/);
+  assert.match(body, /did not read in full:\n\n```text\nb_test\.go\n```/);
 });
