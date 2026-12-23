@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseEvents, summarize, safeText, renderSummary, reportFiles, summarizeTimes, unionLength, renderTimes } from './summarize-agent-run.mjs';
-import { containsKey } from './lib/text.mjs';
+import { containsKey, wrap } from './lib/text.mjs';
 
 const KEY = 'sk-zen-0123456789abcdefghijKLMN';
 
@@ -197,4 +197,23 @@ test('the time section redacts long tokens in command words', () => {
   // Assert
   assert.ok(out.includes('echo [redacted]'));
   assert.ok(!out.includes('0123456789abcdefghijklmn'));
+});
+
+// A finding's prose sits in a code block, which GitHub does not wrap.
+test('wrap breaks long lines at spaces and indents under a label', () => {
+  // Setup
+  const line = `Problem: ${'word '.repeat(30).trim()}`;
+  // SUT
+  const wrapped = wrap(line, 40);
+  // Assert
+  const lines = wrapped.split('\n');
+  assert.ok(lines.every((l) => l.length <= 40), wrapped);
+  assert.ok(lines.slice(1).every((l) => l.startsWith('         word')), wrapped);
+  assert.equal(wrapped.replace(/\s+/g, ' '), line);
+});
+
+test('wrap leaves short lines and over-long words alone', () => {
+  // SUT and Assert
+  assert.equal(wrap('short\nlines', 40), 'short\nlines');
+  assert.equal(wrap('x'.repeat(60), 40), 'x'.repeat(60));
 });

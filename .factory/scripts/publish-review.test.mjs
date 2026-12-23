@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   extractJson, validPath, parseReview, commentableLines, unquotePath, unexamined, failedChecks, applyOutcomes, decideVerdict,
-  buildReview, foldComments, filesForPass, mergeFindings, isTestFile,
+  buildReview, foldComments, filesForPass, mergeFindings, isTestFile, parseVerdicts, applyVerdicts,
 } from './publish-review.mjs';
 
 const KEY = 'zen-key-0123456789abcdefghijklmnop';
@@ -345,4 +345,108 @@ test('buildReview shows per pass how many of its files were read in full', () =>
   assert.match(body, /\| code \| 2 \| \$0\.0100 \| 0 \| 1 of 1 \|/);
   assert.match(body, /\| tests \| 2 \| \$0\.0100 \| 0 \| 1 of 2 \|/);
   assert.match(body, /did not read in full:\n\n```text\nb_test\.go\n```/);
+});
+
+const verifierMessage = (verdicts) => message({ verdicts });
+
+test('parseReview keeps a valid severity and defaults to blocking', () => {
+  // SUT
+  const parsed = parseReview(message({ verdict: 'request_changes', findings: [finding({ severity: 'minor' }), finding({ severity: 'huge' }), finding()] }));
+  // Assert
+  assert.deepEqual(parsed.findings.map((f) => f.severity), ['minor', 'blocking', 'blocking']);
+});
+
+// The verdicts refer to the merged findings by position: an unknown id or outcome is dropped.
+test('parseVerdicts keeps valid verdicts only', () => {
+  // SUT
+  const { verdicts } = parseVerdicts(verifierMessage([
+    { id: 1, outcome: 'rejected', severity: 'minor', reason: 'documented' },
+    { id: 2, outcome: 'maybe' },
+    { id: 9, outcome: 'confirmed' },
+    { id: 1, outcome: 'confirmed' },
+    { id: 3, outcome: 'reframed', reason: 'r' },
+  ]), 3);
+  // Assert
+  assert.deepEqual([...verdicts.keys()], [1, 3]);
+  assert.equal(verdicts.get(1).outcome, 'rejected');
+  assert.equal(verdicts.get(3).outcome, 'confirmed', 'a reframe without a new problem counts as confirmed');
+});
+
+test('parseVerdicts refuses a message without a verdicts list', () => {
+  // SUT and Assert
+  assert.ok(parseVerdicts('no json', 2).error);
+  assert.ok(parseVerdicts(message({ verdict: 'approve' }), 2).error);
+});
+
+test('applyVerdicts drops rejected findings, rewrites reframed ones and sets severities', () => {
+  // Setup: findings as parseReview returns them, with a severity.
+  const findings = ['a', 'b', 'c', 'd'].map((problem) => finding({ problem, severity: 'blocking' }));
+  const verdicts = new Map([
+    [1, { outcome: 'rejected', severity: 'minor', reason: 'documented', problem: '', fix: '' }],
+    [2, { outcome: 'reframed', severity: 'minor', reason: 'smaller', problem: 'b2', fix: 'f2' }],
+    [3, { outcome: 'confirmed', severity: null, reason: 'real', problem: '', fix: '' }],
+  ]);
+  // SUT
+  const { kept, rejected } = applyVerdicts(findings, verdicts);
+  // Assert
+  assert.deepEqual(rejected.map((f) => [f.problem, f.reason]), [['a', 'documented']]);
+  assert.deepEqual(kept.map((f) => [f.problem, f.severity, f.verified]), [
+    ['b2', 'minor', 'reframed'], ['c', 'blocking', 'confirmed'], ['d', 'blocking', undefined],
+  ]);
+});
+
+// Only blocking findings ask for changes: minor ones are reported with an approval.
+test('decideVerdict approves when only minor findings are left', () => {
+  // Setup
+  const clean = { verdict: 'approve', findings: [] };
+  // SUT and Assert
+  assert.equal(decideVerdict([clean, clean], [], [{ severity: 'minor' }]), 'approve');
+  assert.equal(decideVerdict([clean, clean], [], [{ severity: 'minor' }, { severity: 'blocking' }]), 'request_changes');
+  assert.equal(decideVerdict([clean, { error: 'x' }], [], [{ severity: 'minor' }]), null);
+});
+
+test('buildReview applies the verification and lists the rejected findings apart', () => {
+  // Setup
+  const review = {
+    checks: PASSED,
+    message: message({ verdict: 'request_changes', summary: 's', findings: [finding({ problem: 'real', path: 'a.go', line: 2 }), finding({ problem: 'wrong' })] }),
+  };
+  const verification = {
+    steps: 5,
+    cost_usd: 0.02,
+    message: verifierMessage([
+      { id: 1, outcome: 'confirmed', severity: 'blocking', reason: 'checked' },
+      { id: 2, outcome: 'rejected', severity: 'minor', reason: 'the library documents it' },
+    ]),
+  };
+  // SUT
+  const { body, comments, verdict } = build(review, { verification, commentable: new Map([['a.go', new Set([2])]]) });
+  // Assert
+  assert.equal(verdict, 'request_changes');
+  assert.equal(comments.length, 1);
+  assert.match(comments[0].body, /· code pass · confirmed/);
+  assert.match(body, /1 confirmed, 0 reframed, 1 rejected/);
+  assert.match(body, /<details><summary>Findings rejected by verification<\/summary>/);
+  assert.match(body, /Rejected because: the library documents it/);
+  assert.match(body, /\| verification \| 5 \| \$0\.0200 \| 1 rejected \|/);
+});
+
+test('buildReview says when the verification gave no usable result', () => {
+  // SUT
+  const { body } = build({ checks: PASSED, message: message({ verdict: 'request_changes', summary: 's', findings: [finding()] }) }, { verification: { message: 'oops' } });
+  // Assert
+  assert.match(body, /Verification gave no usable result/);
+});
+
+// Verification clears only findings it saw: a malformed finding or an unexplained request_changes
+// still asks for changes.
+test('decideVerdict keeps request_changes for dropped or unexplained findings', () => {
+  // Setup
+  const clean = { verdict: 'approve', findings: [], dropped: 0 };
+  const dropped = { verdict: 'approve', findings: [], dropped: 1 };
+  const unexplained = { verdict: 'request_changes', findings: [], dropped: 0 };
+  // SUT and Assert
+  assert.equal(decideVerdict([clean, dropped], [], []), 'request_changes');
+  assert.equal(decideVerdict([clean, unexplained], [], []), 'request_changes');
+  assert.equal(decideVerdict([clean, { verdict: 'request_changes', findings: [{ severity: 'minor' }], dropped: 0 }], [], [{ severity: 'minor' }]), 'approve');
 });
