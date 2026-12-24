@@ -45,6 +45,7 @@ const MAX_FINDINGS = 30;
 const MAX_EXAMINED = 500;
 const MAX_UNEXAMINED_SHOWN = 30;
 const MAX_FIELD_CHARS = 2000;
+const MAX_TITLE_CHARS = 120;
 const MAX_PATH_CHARS = 300;
 const MAX_BODY_CHARS = 60000;
 const LEFT_OUT = '[left out: it contained the API key]';
@@ -90,6 +91,7 @@ export function parseReview(message) {
     const finding = {
       category: f.category,
       severity: SEVERITIES.includes(f.severity) ? f.severity : 'blocking',
+      title: str(f.title).slice(0, MAX_TITLE_CHARS),
       requirement: str(f.requirement),
       problem: str(f.problem),
       fix: str(f.fix),
@@ -251,6 +253,7 @@ export function parseVerdicts(message, count) {
       severity: SEVERITIES.includes(v.severity) ? v.severity : null,
       reason: str(v.reason),
       evidence: str(v.evidence),
+      title: str(v.title).slice(0, MAX_TITLE_CHARS),
       problem: str(v.problem),
       fix: str(v.fix),
       duplicateOf: outcome === 'duplicate' ? v.duplicate_of : null,
@@ -290,6 +293,7 @@ export function applyVerdicts(findings, verdicts) {
     if (v.outcome === 'reframed') {
       updated.problem = v.problem;
       if (v.fix) updated.fix = v.fix;
+      if (v.title) updated.title = v.title;
     }
     kept.push(updated);
     keptById.set(id, updated);
@@ -320,13 +324,65 @@ export function renderFinding(finding, safe, withPlace) {
   if (finding.verified === 'reframed' && finding.reason) lines.push(`Reframed by verification: ${finding.reason}`);
   const passes = finding.pass ? [finding.pass, ...(finding.alsoBy ?? [])].map((p) => PASS_TITLES[p]) : [];
   const pass = passes.length > 0 ? ` · ${passes.join(', ')} pass${passes.length > 1 ? 'es' : ''}` : '';
-  const person = FOR_A_PERSON.has(finding.category) ? ' (for a person: the specs or the design)' : '';
-  const severity = finding.severity === 'minor' ? ' · minor' : '';
+  const number = Number.isInteger(finding.number) ? `#${finding.number} · ` : '';
+  const severity = finding.severity === 'minor' ? 'minor' : '**blocking**';
   const verified = finding.verified ? ` · ${finding.verified}` : '';
-  return `**${finding.category}**${person}${severity}${pass}${verified}\n\n${fence(wrap(safe(lines.join('\n'))))}`;
+  return `${number}${severity} · for ${forWhom(finding)} · **${finding.category}**${pass}${verified}\n\n${fence(wrap(safe(lines.join('\n'))))}`;
 }
 
 const VERDICT_TITLES = { approve: 'APPROVE', request_changes: 'REQUEST CHANGES' };
+
+// Who acts on a finding: a person for the specs and the design, the implementer for the rest.
+export function forWhom(finding) {
+  return FOR_A_PERSON.has(finding.category) ? 'you (specs or design)' : 'the implementer';
+}
+
+// The order of the findings table and of the comments: blocking first, and within each, the
+// findings for a person first; otherwise the merge order.
+export function sortFindings(findings) {
+  const rank = (f) => (f.severity === 'minor' ? 2 : 0) + (FOR_A_PERSON.has(f.category) ? 0 : 1);
+  return findings.map((f, i) => ({ f, i })).sort((a, b) => rank(a.f) - rank(b.f) || a.i - b.i).map(({ f }, i) => ({ ...f, number: i + 1 }));
+}
+
+// Agent text in a table cell: one line, inside a code span (no markdown, links or mentions), with
+// the table's pipe escaped.
+function cell(text) {
+  const line = text.replace(/[`\s]+/g, ' ').replace(/\|/g, '\\|').trim();
+  return line === '' ? '' : `\`${line}\``;
+}
+
+// Every finding in one table, in the order of sortFindings, whether or not it has a line comment:
+// the details stay in the comment (or below, for a finding not on a diff line).
+function findingsTable(findings, safe) {
+  if (findings.length === 0) return [];
+  const rows = findings.map((f) => {
+    const where = f.path ? cell(`${f.path}${f.line ? `:${f.line}` : ''}`) : '';
+    const title = f.title || (f.problem.length > MAX_TITLE_CHARS ? `${f.problem.slice(0, MAX_TITLE_CHARS - 1)}…` : f.problem);
+    const severity = f.severity === 'minor' ? 'minor' : '**blocking**';
+    const who = FOR_A_PERSON.has(f.category) ? '**you**' : 'implementer';
+    return `| ${f.number} | ${severity} | ${who} | ${f.category} | ${where} | ${cell(safe(title))} |`;
+  });
+  return ['| # | Severity | For | Category | Where | Problem |', '|---|---|---|---|---|---|', ...rows, ''];
+}
+
+// The one-line reason for the verdict, shown under the title.
+export function verdictReason({ verdict, failed, findings, parsedList }) {
+  const minor = findings.filter((f) => f.severity === 'minor').length;
+  const minorText = minor > 0 ? ` ${minor} minor finding(s) do not block.` : '';
+  const reasons = [];
+  if (failed.length > 0) reasons.push(`${failed.map((c) => `\`${CHECK_TITLES[c.name]}\``).join(' and ')} failed`);
+  const blocking = findings.filter((f) => f.severity !== 'minor');
+  if (blocking.length > 0) {
+    const person = blocking.filter((f) => FOR_A_PERSON.has(f.category)).length;
+    reasons.push(`${blocking.length} blocking finding(s) (${person} for you, ${blocking.length - person} for the implementer)`);
+  }
+  const unexplained = parsedList.filter((p) => !p.error && (p.dropped > 0 || (p.verdict === 'request_changes' && p.findings.length === 0))).length;
+  if (unexplained > 0) reasons.push(`${unexplained} pass(es) asked for changes with findings that could not be read`);
+  if (verdict === 'request_changes') return `**Why:** ${reasons.join('; ') || 'changes requested'}.${minorText}`;
+  if (verdict === 'approve') return `**Why:** no blocking findings.${minorText}`;
+  const missing = parsedList.filter((p) => p.error).length;
+  return `**Why:** ${missing} pass(es) left no usable result, and nothing else asks for changes.${minorText}`;
+}
 
 // A rejected finding, for the collapsed section of the review: what the pass said and why the
 // verification rejected it. Agent text only inside the code block.
@@ -360,7 +416,8 @@ export function buildReview({ reviews, passes, verification, outcomes, commentab
   const merged = mergeFindings(parsedByPass);
   // The verification pass, when it ran: its verdicts refer to the merged findings by position.
   const checked = verification ? parseVerdicts(typeof verification.message === 'string' ? verification.message : '', merged.length) : null;
-  const { kept: findings, rejected, duplicates } = applyVerdicts(merged, checked?.verdicts);
+  const { kept, rejected, duplicates } = applyVerdicts(merged, checked?.verdicts);
+  const findings = sortFindings(kept);
   const verdict = decideVerdict(ran.map((pass) => parsedByPass[pass]), failed, findings);
 
   const comments = [];
@@ -399,6 +456,9 @@ export function buildReview({ reviews, passes, verification, outcomes, commentab
   const parts = [
     `### Factory review \`${change}\`: ${verdict ? VERDICT_TITLES[verdict] : 'INCOMPLETE'}`,
     '',
+    verdictReason({ verdict, failed, findings, parsedList: ran.map((pass) => parsedByPass[pass]) }),
+    '',
+    ...findingsTable(findings, safe),
     'Dry run: posted as a comment, no label changes.',
     '',
     `Run [${runUrl.split('/').pop()}](${runUrl}), model \`${String(model).replace(/[`\r\n|]/g, '')}\`, ${findings.length} finding(s) (${comments.length} on diff lines).`,

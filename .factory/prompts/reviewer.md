@@ -101,6 +101,7 @@ code block, and nothing else:
     {
       "category": "check",
       "severity": "blocking",
+      "title": "Store ignores a duplicate-name error, so the conflict test fails",
       "path": "internal/authz/infra/postgres/resource_repository.go",
       "line": 42,
       "requirement": "Attribute values are stored as given",
@@ -117,6 +118,8 @@ code block, and nothing else:
   shows which files of the diff your pass had to read and are missing from this list.
 - `findings`: the list, empty when you approve. In each finding:
   - `category`: one of the categories above;
+  - `title`: the problem in one line of at most 100 characters, for the table of findings: what is
+    wrong, not the fix;
   - `severity`: `blocking` for a defect (wrong behaviour, data lost or corrupted, a test that proves
     nothing, a missing test, a broken rule of `AGENTS.md`, a defect of the specs), `minor` for code
     that works but is fragile or unclear as described above;
