@@ -3,8 +3,7 @@
 ## Purpose
 
 Defines the attributes of resources that future policies will read: named, typed values, their JSON
-form, their limits, how the attributes of a resource are read and changed atomically, and how they
-are stored.
+form, how the attributes of a resource are read and changed atomically, and how they are stored.
 
 ## ADDED Requirements
 
@@ -46,8 +45,8 @@ rejected with an "invalid attribute value" error.
 - **THEN** it is rejected with an "invalid attribute value" error
 
 ### Requirement: Set attribute values
-A `set` SHALL hold 0 to 100 distinct elements, all scalars of the same kind. Two sets SHALL be equal
-when they hold the same elements, whatever their order.
+A `set` SHALL hold any number of distinct elements, none included, all scalars of the same kind. Two
+sets SHALL be equal when they hold the same elements, whatever their order.
 
 #### Scenario: Set of one scalar kind is accepted
 - **WHEN** sets of the strings `"a"` and `"b"`, of the longs `1` and `2`, and an empty set are built
@@ -61,9 +60,9 @@ when they hold the same elements, whatever their order.
 - **WHEN** a set holding the string `"a"` twice is built
 - **THEN** it is rejected with an "invalid attribute value" error
 
-#### Scenario: Set of more than 100 elements is rejected
-- **WHEN** a set of 101 distinct longs is built
-- **THEN** it is rejected with an "invalid attribute value" error, while a set of 100 is created
+#### Scenario: Set of many elements is accepted
+- **WHEN** a set of 1000 distinct strings is built
+- **THEN** it is created
 
 #### Scenario: Order does not matter
 - **WHEN** a set built from `"b"`, `"a"` is compared with a set built from `"a"`, `"b"`
@@ -71,8 +70,7 @@ when they hold the same elements, whatever their order.
 
 ### Requirement: Record attribute values
 A `record` SHALL map 0 or more field names to values of any kind, scalars, sets and records
-included. Field names SHALL follow the attribute name rules. Records SHALL be nested at most 4
-levels deep: a record is level 1, a record inside it level 2.
+included. Field names SHALL follow the attribute name rules. Records MAY be nested to any depth.
 
 #### Scenario: Nested record is accepted
 - **WHEN** a record with the field `geo` holding a record with the field `country` set to the string
@@ -87,29 +85,16 @@ levels deep: a record is level 1, a record inside it level 2.
 - **WHEN** a record with the field name `cost-center` is built
 - **THEN** it is rejected with an "invalid attribute value" error
 
-#### Scenario: Record nested too deep is rejected
-- **WHEN** a record nested 5 levels deep is built
-- **THEN** it is rejected with an "invalid attribute value" error, while one nested 4 levels deep
-  is created
-
-### Requirement: Attribute value size
-An attribute value SHALL be at most 4096 bytes long in its JSON form. A larger value SHALL be
-rejected with an "invalid attribute value" error.
-
-#### Scenario: Value at the limit is accepted
-- **WHEN** a string value whose JSON form is exactly 4096 bytes long is built
+#### Scenario: Deeply nested record is accepted
+- **WHEN** a record nested 10 levels deep is built
 - **THEN** it is created
-
-#### Scenario: Value over the limit is rejected
-- **WHEN** a string value whose JSON form is 4097 bytes long, or a record whose JSON form exceeds
-  4096 bytes, is built
-- **THEN** it is rejected with an "invalid attribute value" error
 
 ### Requirement: Parsing an attribute value from JSON
 gac SHALL parse a JSON text into an attribute value, inferring its kind: a JSON string is a
 `string`, an integer literal a `long`, `true` or `false` a `boolean`, an array a `set`, an object a
-`record`, applying the value rules. `null`, a number with a fraction or exponent, and an object with
-a duplicate field name SHALL be rejected with an "invalid attribute value" error.
+`record`, applying the value rules. `null`, a number with a fraction or exponent, an object with a
+duplicate field name, and a string with an unpaired UTF-16 surrogate escape SHALL be rejected with
+an "invalid attribute value" error.
 
 #### Scenario: Kinds are inferred from the JSON
 - **WHEN** the JSON texts `"acme"`, `42`, `-7`, `true`, `["a","b"]` and `{"country":"IT"}` are parsed
@@ -131,6 +116,11 @@ a duplicate field name SHALL be rejected with an "invalid attribute value" error
 - **WHEN** the JSON texts `{`, an empty text, and `1 2` are parsed
 - **THEN** each is rejected with an "invalid attribute value" error
 
+#### Scenario: Unpaired surrogate escape is rejected
+- **WHEN** the JSON texts `"\ud800"`, `"\udc00"` and `"\ud800x"` are parsed
+- **THEN** each is rejected with an "invalid attribute value" error, while `"\ud83d\ude00"` and
+  `"\ufffd"` are parsed as strings
+
 ### Requirement: JSON form of an attribute value
 gac SHALL write an attribute value as compact JSON: a set's elements sorted (strings byte by byte,
 longs numerically, `false` before `true`) and a record's fields sorted by name byte by byte.
@@ -145,9 +135,10 @@ Parsing the JSON form of a value SHALL give back an equal value.
 - **THEN** the result is equal to the original value
 
 ### Requirement: Attributes of a resource
-gac SHALL keep for each stored resource a set of attributes, each a value under a distinct name, at
-most 100 of them. A resource that has never had attributes SHALL have an empty set. Getting the
-attributes of a resource URN that is not stored SHALL fail with a "resource not found" error.
+gac SHALL keep for each stored resource a set of attributes, each a value under a distinct name,
+with no limit on their number. A resource that has never had attributes SHALL have an empty set.
+Getting the attributes of a resource URN that is not stored SHALL fail with a "resource not found"
+error.
 
 #### Scenario: New resource has no attributes
 - **GIVEN** the resource `urn:gac:acme:document:42` was just added
@@ -177,16 +168,10 @@ be rejected.
 - **WHEN** the change "remove `draft`" is applied
 - **THEN** its attributes are exactly `team` `"A"`
 
-#### Scenario: Too many attributes are rejected and nothing changes
-- **GIVEN** the resource `urn:gac:acme:document:42` has 99 attributes
-- **WHEN** changes setting two new attribute names are applied
-- **THEN** it fails with a "too many attributes" error
-- **AND** the resource still has exactly its 99 attributes, unchanged
-
-#### Scenario: Setting and removing in one set of changes counts the result
-- **GIVEN** the resource `urn:gac:acme:document:42` has 100 attributes
-- **WHEN** changes removing one of them and setting one new name are applied
-- **THEN** they are applied, and the resource has 100 attributes
+#### Scenario: Changing many attributes at once
+- **GIVEN** the resource `urn:gac:acme:document:42` has no attributes
+- **WHEN** changes setting 1000 distinct names are applied
+- **THEN** they are applied, and the resource has those 1000 attributes
 
 #### Scenario: Name changed twice is rejected
 - **WHEN** a set of changes both sets and removes `team`, or sets `team` twice
@@ -199,18 +184,12 @@ be rejected.
 
 ### Requirement: Concurrent changes are not lost
 When two sets of changes are applied to the attributes of the same resource at the same time, gac
-SHALL apply them one after the other: the result SHALL be the same as applying them in some order,
-and the 100-attribute limit SHALL hold.
+SHALL apply them one after the other: the result SHALL be the same as applying them in some order.
 
 #### Scenario: Concurrent changes to different attributes both survive
 - **GIVEN** the resource `urn:gac:acme:document:42` has no attributes
 - **WHEN** "set `team` to `"A"`" and "set `owner` to `"alice"`" are applied at the same time
 - **THEN** the resource has both `team` `"A"` and `owner` `"alice"`
-
-#### Scenario: Concurrent changes cannot exceed the limit
-- **GIVEN** the resource `urn:gac:acme:document:42` has 99 attributes
-- **WHEN** two sets of changes, each setting a different new name, are applied at the same time
-- **THEN** exactly one succeeds and the other fails with a "too many attributes" error
 
 ### Requirement: Attributes are deleted with their resource
 Deleting a resource SHALL delete its attributes. A resource added again under the same URN SHALL
@@ -223,8 +202,8 @@ start with no attributes.
 
 ### Requirement: Every attribute failure has exactly one kind
 When reading or changing attributes fails, gac SHALL report exactly one of these kinds of error:
-"invalid resource URN", "resource not found", "invalid attribute name", "invalid attribute value",
-"too many attributes" or "other failure", such as an unreachable database.
+"invalid resource URN", "resource not found", "invalid attribute name", "invalid attribute value"
+or "other failure", such as an unreachable database.
 
 #### Scenario: Errors are not mixed
 - **WHEN** an operation fails as in the table
@@ -235,7 +214,6 @@ When reading or changing attributes fails, gac SHALL report exactly one of these
 | get or change the attributes of `urn:gac:acme:document:404` (not stored) | resource not found |
 | build the name `1team` | invalid attribute name |
 | parse the JSON `3.0` | invalid attribute value |
-| set a 101st attribute | too many attributes |
 
 #### Scenario: Database failure is not reported as a domain error
 - **GIVEN** the database cannot be reached

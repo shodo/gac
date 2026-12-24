@@ -72,14 +72,14 @@ func (v AttributeValue) Fields() map[AttributeName]AttributeValue   // copy; nil
 func (v AttributeValue) Equal(other AttributeValue) bool
 ```
 
-- Constants next to the code: `maxSafeLong = 1<<53 - 1`, `maxSetElements = 100`,
-  `maxRecordDepth = 4`, `maxValueBytes = 4096`. Every rule failure wraps `ErrInvalidAttributeValue`.
-- `NewSetValue` checks that elements are scalars of one kind, distinct and at most 100, then stores
-  them sorted (D3 order), so equality and the JSON form need no further sorting.
-- `NewRecordValue` copies the map and checks the depth: a record holding records nests one level
-  deeper. Field names are already valid, being `AttributeName`s.
-- Every constructor of a set or record checks the size of the result's JSON form (D3), so a value
-  that exists is never over 4096 bytes; scalars check it too (a long string).
+- Constant next to the code: `maxSafeLong = 1<<53 - 1`. Every rule failure wraps
+  `ErrInvalidAttributeValue`.
+- `NewSetValue` checks that elements are scalars of one kind and distinct, then stores them sorted
+  (D3 order), so equality and the JSON form need no further sorting.
+- `NewRecordValue` copies the map. Field names are already valid, being `AttributeName`s.
+- No limit on the number of set elements, the depth of a record or the size of a value: how big
+  attributes get is up to whoever designs the resources. One request is bounded by the HTTP body
+  limit of `add-resource-attributes-api` (1 MiB).
 - Why one struct: the kinds are few and fixed, equality and the JSON form are written once, and the
   zero value (kind 0) is recognisably invalid, as `ResourceURN{}` is. Alternative: a sealed interface
   with one type per kind, which the future engine would `switch` on; rejected for now because it
@@ -98,8 +98,10 @@ func (v AttributeValue) MarshalJSON() ([]byte, error)   // canonical form
 
 - Parsing reads tokens with `json.Decoder` and `UseNumber()`, building values recursively through
   the D2 constructors:
-  - `json.Delim('[')` → set; `json.Delim('{')` → record, tracking field names to reject a
-    duplicate (`encoding/json` alone keeps the last one silently) and the depth;
+  - `json.Delim('[')` → set: an element that starts with `[` or `{` is rejected at once, without
+    parsing it, since sets hold scalars only (no recursion on nested arrays);
+  - `json.Delim('{')` → record, tracking field names to reject a duplicate (`encoding/json` alone
+    keeps the last one silently);
   - `json.Number` → long only if the literal matches `^-?(0|[1-9][0-9]*)$` and fits `ParseInt`; a
     fraction or exponent (`3.0`, `3e0`) is rejected rather than converted, so that a future
     `decimal` kind cannot change what an accepted text means;
@@ -107,10 +109,16 @@ func (v AttributeValue) MarshalJSON() ([]byte, error)   // canonical form
   - after the value, the next token must be `io.EOF` (`1 2` is rejected).
 - `utf8.Valid(data)` is checked before decoding: `encoding/json` replaces invalid UTF-8 with
   U+FFFD instead of failing, which would store something the client never sent.
+- `encoding/json` also replaces an unpaired UTF-16 surrogate escape (`"\ud800"`, `"\udc00"`) with
+  U+FFFD, and `utf8.Valid` cannot see it, the input being plain ASCII. Before decoding, the parser
+  scans the `\uXXXX` escapes inside string literals of the raw input: a high surrogate
+  (`D800`–`DBFF`) must be followed at once by an escaped low surrogate (`DC00`–`DFFF`), and a low
+  surrogate on its own is rejected. A literal U+FFFD or the escape `\ufffd` stays accepted.
 - `MarshalJSON` writes compact JSON: set elements in their stored order (strings byte by byte, longs
   numerically, `false` before `true`), record fields sorted by name byte by byte, strings through
-  `json.Marshal` of the Go string. The size limit applies to this form, not to the input text, so
-  insignificant whitespace in a request never makes a value too big.
+  `json.Marshal` of the Go string (its default HTML escaping of `&`, `<` and `>` is kept: any JSON
+  parser reads `"R\u0026D"` as `R&D`, and the escaping keeps the text safe if a client embeds it in
+  HTML).
 - Why in the domain: JSON is the attribute values' text form, as `urn:gac:…` is the URN's, and both
   the HTTP layer and the PostgreSQL adapter (which stores `jsonb`) must read it with the same rules.
   `encoding/json` and `unicode/utf8` are standard library, so the domain stays dependency-free.
@@ -120,8 +128,6 @@ func (v AttributeValue) MarshalJSON() ([]byte, error)   // canonical form
 `internal/authz/domain/resource_attributes.go`:
 
 ```go
-const maxAttributesPerResource = 100
-
 type ResourceAttributes struct { urn ResourceURN; values map[AttributeName]AttributeValue }
 func NewResourceAttributes(urn ResourceURN, values map[AttributeName]AttributeValue) (*ResourceAttributes, error)
 func (a *ResourceAttributes) URN() ResourceURN
@@ -138,13 +144,13 @@ func NewAttributeChanges(changes ...AttributeChange) (AttributeChanges, error) /
 ```
 
 - A separate aggregate from `Resource`: the resource's invariant is its identity, the attributes'
-  invariants (at most 100, atomic changes) concern only the set of attributes. Each has its own
+  invariant (atomic changes) concerns only the set of attributes. Each has its own
   repository; the database keeps them consistent (D6).
-- `Apply` builds the new map on a copy, checks the count, and only then replaces the map: a failing
-  set of changes leaves the aggregate unchanged. The count is checked on the result, so removing one
-  and adding one at the limit succeeds. Too many → new sentinel `ErrTooManyAttributes`.
-- `NewResourceAttributes` rejects a zero URN (`ErrInvalidResourceURN`), a zero value and more than
-  100 values, so a loaded aggregate is always valid.
+- `Apply` builds the new map on a copy and only then replaces the map: a failing set of changes
+  leaves the aggregate unchanged.
+- `NewResourceAttributes` rejects a zero URN (`ErrInvalidResourceURN`) and a zero value, so a loaded
+  aggregate is always valid.
+- No limit on the number of attributes (see D2).
 - `AttributeChanges` rejects naming an attribute twice because the outcome would depend on order.
 - `SetAttribute` with a zero `AttributeValue` is rejected by `Apply` (`ErrInvalidAttributeValue`):
   outside the package a zero value can be written as a literal.
@@ -164,13 +170,13 @@ type ResourceAttributesRepository interface {
 - `Get` and `Update` fail with `ErrResourceNotFound` when no resource has the URN, and with
   `ErrInvalidResourceURN` for a zero URN, like `ResourceRepository`.
 - `Update` loads the attributes under a lock on the resource, calls `change` (the caller applies
-  `AttributeChanges` there, so the 100-attribute rule stays in the aggregate), and writes the result
+  `AttributeChanges` there, so the rules stay in the aggregate), and writes the result
   in the same transaction. An error from `change` is returned unchanged (still matching its
   sentinel) and nothing is written.
 - Why a callback rather than `Save(*ResourceAttributes)`: a separate load and save lets two
   concurrent changes both read the old set and the second overwrite the first ("Concurrent changes
-  to different attributes both survive" would fail), and lets two concurrent adds each see 99
-  attributes. Alternative: an optimistic `version` column with a retry; rejected because it needs a
+  to different attributes both survive" would fail if the whole set were written back).
+  Alternative: an optimistic `version` column with a retry; rejected because it needs a
   version on `resources` or a new table, and a retry loop, for a contention that per-resource locks
   handle simply.
 
@@ -212,9 +218,10 @@ DROP TABLE resource_attributes;
 - The `kind` column is stored although JSON shows the kind today: kinds that JSON cannot tell apart
   (a future `datetime` is a JSON string) will need it, and the check keeps a direct write from
   storing a value whose kind the adapter would misread.
-- Limits on count, size, set elements and depth are domain rules only: expressing them in `CHECK`s
-  would duplicate the parser in SQL. A row that breaks them is reported by the adapter as "other
-  failure" when read (D7).
+- There is no limit on count, size, set elements or depth. The value rules (scalar kinds, distinct
+  set elements, valid field names) are domain rules only: expressing them in `CHECK`s would
+  duplicate the parser in SQL. A row that breaks them is reported by the adapter as "other failure"
+  when read (D7).
 - `jsonb` does not keep key order or duplicates and stores numbers as `numeric`: the adapter
   re-parses every value through `ParseAttributeValue`, which restores the canonical form, and longs
   within ±(2^53-1) round-trip exactly.
@@ -232,24 +239,35 @@ LEFT JOIN resource_attributes a ON a.resource_id = r.id
 WHERE r.urn_tenant = $1 AND r.urn_type = $2 AND r.urn_id = $3
 
 -- lockResourceSQL (Update, in a transaction)
-SELECT id FROM resources WHERE urn_tenant = $1 AND urn_type = $2 AND urn_id = $3 FOR UPDATE
+SELECT id FROM resources WHERE urn_tenant = $1 AND urn_type = $2 AND urn_id = $3 FOR NO KEY UPDATE
 
 -- listAttributesByResourceSQL
 SELECT name, kind, value FROM resource_attributes WHERE resource_id = $1
 
--- upsertAttributeSQL
-INSERT INTO resource_attributes (resource_id, name, kind, value) VALUES ($1, $2, $3, $4)
-ON CONFLICT (resource_id, name) DO UPDATE SET kind = EXCLUDED.kind, value = EXCLUDED.value
+-- deleteAttributesSQL: every removed name in one statement
+DELETE FROM resource_attributes WHERE resource_id = $1 AND name = ANY($2::text[])
 
--- deleteAttributeSQL
-DELETE FROM resource_attributes WHERE resource_id = $1 AND name = $2
+-- upsertAttributesSQL: every new or changed attribute in one statement
+INSERT INTO resource_attributes (resource_id, name, kind, value)
+SELECT $1, t.name, t.kind, t.value
+FROM unnest($2::text[], $3::text[], $4::jsonb[]) AS t(name, kind, value)
+ON CONFLICT (resource_id, name) DO UPDATE SET kind = EXCLUDED.kind, value = EXCLUDED.value
 ```
 
 - `Update`: begin (`READ COMMITTED`), lock the resource row (no row → `ErrResourceNotFound`), load
-  its attributes, build the aggregate, call `change`, then compare old and new: delete removed
-  names, upsert new or changed ones, commit. `FOR UPDATE` serialises changes to one resource while
-  reads (`Get`) and changes to other resources proceed; it also makes a concurrent delete of the
-  resource wait for the commit.
+  its attributes, build the aggregate, call `change`, then compare old and new: delete the removed
+  names with `deleteAttributesSQL`, upsert the new or changed ones with `upsertAttributesSQL`,
+  commit. A statement whose arrays would be empty is skipped. Two statements whatever the number of
+  changes, so the lock is never held for one round trip per attribute.
+- `FOR NO KEY UPDATE` serialises changes to one resource while reads (`Get`) and changes to other
+  resources proceed, and makes a concurrent delete of the resource wait for the commit, so the
+  delete never turns into a foreign key failure. It is weaker than `FOR UPDATE`: it does not
+  conflict with `FOR KEY SHARE`, which the foreign key check of an attribute insert takes on the
+  resource row, so it blocks no more than needed.
+- The deferred rollback may use the caller's context: if the context is cancelled, pgx closes the
+  connection and the pool discards it, so PostgreSQL ends the transaction and releases the lock
+  (checked against pgx v5.13.0: `Rollback` failure calls `die()`, `Release` destroys a connection
+  that is not idle).
 - Every row read is rebuilt with `NewAttributeName` and `ParseAttributeValue`, and its `kind`
   compared with the parsed kind; a failure is "other failure" (not wrapping a domain sentinel), as
   for stored resources.
@@ -261,22 +279,38 @@ DELETE FROM resource_attributes WHERE resource_id = $1 AND name = $2
 Each scenario at the lowest level that can verify it, named after it:
 
 - **Domain unit tests**: `attribute_name_test.go` (the three name scenarios);
-  `attribute_value_test.go` (scalars, sets, records, size: every scenario of those requirements);
-  `attribute_json_test.go` (parsing and JSON form scenarios, including round trip for each kind and
-  invalid UTF-8 given as raw bytes); `resource_attributes_test.go` ("Several attributes change at
-  once", "Removing an attribute", "Too many attributes are rejected and nothing changes", "Setting
-  and removing in one set of changes counts the result", "Name changed twice is rejected", the
-  zero-URN and zero-value guards, `Names()` sorted); the table of "Errors are not mixed" for the
-  domain rows (each error matches its sentinel and no other).
-- **Adapter tests** (`resource_attributes_repository_db_test.go`): "New resource has no
+  `attribute_value_test.go` (scalars, sets, records: every scenario of those requirements; that
+  `Elements()` and `Fields()` return copies, compared with values built independently so that the
+  test fails if the internal slice or map is returned); `attribute_json_test.go` (parsing and JSON
+  form scenarios, including round trip for each kind, invalid UTF-8 given as raw bytes, a parsed
+  record with the field name `cost-center` failing with `ErrInvalidAttributeValue` and not
+  `ErrInvalidAttributeName`, and 100000 nested `[` rejected); `resource_attributes_test.go`
+  ("Several attributes change at once", "Removing an attribute", "Changing many attributes at
+  once", "Name changed twice is rejected", the zero-URN and zero-value guards, `Names()` sorted);
+  the table of "Errors are not mixed" for the domain rows (each error matches its sentinel and no
+  other).
+- **Adapter tests** in `resource_attributes_repository_db_test.go`: "New resource has no
   attributes", "Attributes of an unknown resource are not found", "Changing the attributes of an
-  unknown resource is not found", a set-then-get round trip of every kind, "Concurrent changes to
-  different attributes both survive" and "Concurrent changes cannot exceed the limit" (two
-  goroutines; a barrier inside `change` holds the first transaction until the second has started),
-  an error returned by `change` writes nothing, "Re-added resource has no attributes", the four
-  "Database refuses …" scenarios, a stored row with a mismatched kind or an over-limit value read
-  as "other failure", and "Database failure is not reported as a domain error" (closed pool). The
-  zero-URN guards are unit tests with an unused pool.
+  unknown resource is not found", a set-then-get round trip of every kind, "Several attributes
+  change at once" and "Removing an attribute" on a stored resource (overwrite, remove, and both in
+  one call, read back with `Get`), "Changing many attributes at once" (1000 names), an error
+  returned by `change` writes nothing, a database failure after the delete statement (a temporary
+  trigger rejects the upsert) leaving the original attributes unchanged, "Concurrent changes to
+  different attributes both survive", "Re-added resource has no attributes", a stored row with a
+  mismatched kind or an invalid value (a set of mixed kinds) read as "other failure", and "Database
+  failure is not reported as a domain error" (closed pool).
+- The concurrency test proves the lock, not only the result: per-attribute writes would keep both
+  attributes even without it. The first `Update`'s `change` waits until the second `Update`'s
+  transaction is seen waiting for a lock (`pg_locks` with `granted = false` in the test database,
+  polled with a timeout), checks that the second has not returned, then returns; the test then
+  checks both attributes. Without the lock the second `Update` completes during the wait and the
+  test fails.
+- **Schema tests** in `resource_attributes_schema_db_test.go`: the four "Database refuses …"
+  scenarios, writing rows with SQL and checking the refusal with `errors.As` to `*pgconn.PgError`:
+  SQLSTATE and constraint name (`23514` `resource_attributes_name_valid`, `23514`
+  `resource_attributes_kind_matches_value`, `23505` `resource_attributes_name_key`, `23503`
+  `resource_attributes_resource_fkey`), so that a missing table or column does not pass.
+- The zero-URN guards are unit tests with an unused pool.
 - No service test: nothing in this change is reachable from outside gac. The migration service tests
   already check that every shipped migration is applied.
 
@@ -288,12 +322,20 @@ Each scenario at the lowest level that can verify it, named after it:
   resource does not have is an evaluation error; an expression that ends in an error does not grant
   access (an `||` branch that is true on its own still grants), and other permissions still grant.
   A missing attribute is never treated as `null`.
-- [`FOR UPDATE` serialises changes to one resource] → Changes are short transactions on one row;
-  contention only arises when many clients change the same resource at once.
-- [Limits enforced only in the domain] → The adapter refuses to load a row that breaks them, so a bad
-  direct write shows up as errors, not wrong decisions. The `CHECK`s cover what SQL expresses simply.
-- [The numeric limits (100 attributes, 4096 bytes, 100 elements, depth 4) are first guesses] → They
-  are named constants; raising them later is backward compatible, lowering them is not.
+- [`FOR NO KEY UPDATE` serialises changes to one resource] → Changes are short transactions of a
+  fixed number of statements on one row; contention only arises when many clients change the same
+  resource at once.
+- [Value rules enforced only in the domain] → The adapter refuses to load a row that breaks them, so
+  a bad direct write shows up as errors, not wrong decisions. The `CHECK`s cover what SQL expresses
+  simply.
+- [No limit on the number or size of attributes] → How big attributes get is up to whoever designs
+  the resources: a very large attribute makes every decision on its resource slower and its changes
+  longer, for every tenant sharing gac. One request is bounded by the HTTP body limit of the API
+  change. Adding limits later is not backward compatible with data already stored.
+- [Parser memory] → Token-by-token decoding allocates about 200 bytes per input byte on a large set
+  (measured: 103 MB for a 512 KiB array of zeros), so a 1 MiB request can allocate about 200 MB
+  before it is stored or rejected. Accepted for now; if it shows up under load, decode with fewer
+  allocations.
 - [No index on attribute values] → Not needed until resources are searched by attribute; a GIN index
   on `value` can be added by a later migration.
 

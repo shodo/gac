@@ -2,7 +2,7 @@
 
 ## Why
 
-gac is moving towards relationship- and attribute-based access control: future policies will grant
+gac is moving towards role-centric attribute-based access control: future policies will grant
 access depending on facts about a resource (its team, its classification, its tags). Resources
 today have only an identity. This change gives them typed attributes in the domain and stores them,
 so that the API change (`add-resource-attributes-api`) and, later, the policy engine can build on
@@ -16,8 +16,8 @@ text, or parses the same value two ways, makes wrong decisions silently.
   values of any kind, nested).
 - Attribute names are 1 to 64 characters, start with an ASCII letter, then letters, digits and
   `_`; they are case-sensitive and never normalized. Record field names follow the same rule.
-- Limits per resource: at most 100 attributes, each value at most 4096 bytes in its JSON form, sets
-  of at most 100 elements, records nested at most 4 levels deep.
+- No limit on the number of attributes of a resource, the size of a value, the elements of a set
+  or the depth of a record: how big attributes get is up to whoever designs the resources.
 - An attribute value has a JSON form, from which its kind is inferred (`"a"` string, `42` long,
   `true` boolean, `[...]` set, `{...}` record). `null`, numbers that are not integer literals and
   duplicate field names are rejected.
@@ -36,7 +36,7 @@ attribute; the policy engine.
 ### New Capabilities
 
 - `resource-attributes`: attributes of resources: value kinds and their JSON form, name rules,
-  limits, reading the attributes of a resource, applying changes atomically, and how they are
+  reading the attributes of a resource, applying changes atomically, and how they are
   stored and deleted.
 
 ### Modified Capabilities
