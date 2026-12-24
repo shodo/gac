@@ -8,12 +8,7 @@ import (
 	"unicode/utf8"
 )
 
-const (
-	maxSafeLong    = 1<<53 - 1
-	maxSetElements = 100
-	maxRecordDepth = 4
-	maxValueBytes  = 4096
-)
+const maxSafeLong = 1<<53 - 1
 
 // ErrInvalidAttributeValue is wrapped by every error raised while building or parsing an
 // attribute value.
@@ -72,11 +67,7 @@ func NewStringValue(text string) (AttributeValue, error) {
 	if strings.ContainsRune(text, 0) {
 		return AttributeValue{}, fmt.Errorf("%w: string must not contain U+0000", ErrInvalidAttributeValue)
 	}
-	value := AttributeValue{kind: KindString, text: text}
-	if err := checkValueSize(value); err != nil {
-		return AttributeValue{}, err
-	}
-	return value, nil
+	return AttributeValue{kind: KindString, text: text}, nil
 }
 
 // NewLongValue builds a long attribute value within ±(2^53-1).
@@ -84,11 +75,7 @@ func NewLongValue(n int64) (AttributeValue, error) {
 	if n < -maxSafeLong || n > maxSafeLong {
 		return AttributeValue{}, fmt.Errorf("%w: long must be between %d and %d", ErrInvalidAttributeValue, -maxSafeLong, maxSafeLong)
 	}
-	value := AttributeValue{kind: KindLong, long: n}
-	if err := checkValueSize(value); err != nil {
-		return AttributeValue{}, err
-	}
-	return value, nil
+	return AttributeValue{kind: KindLong, long: n}, nil
 }
 
 // NewBooleanValue builds a boolean attribute value.
@@ -96,11 +83,8 @@ func NewBooleanValue(b bool) AttributeValue {
 	return AttributeValue{kind: KindBoolean, boolean: b}
 }
 
-// NewSetValue builds a set of distinct scalar values of one kind, at most 100 elements.
+// NewSetValue builds a set of distinct scalar values of one kind.
 func NewSetValue(elements ...AttributeValue) (AttributeValue, error) {
-	if len(elements) > maxSetElements {
-		return AttributeValue{}, fmt.Errorf("%w: set must have at most %d elements", ErrInvalidAttributeValue, maxSetElements)
-	}
 	var elementKind AttributeKind
 	// AttributeValue is not comparable because of its slice and map fields, so duplicates are
 	// checked with Equal after sorting.
@@ -124,17 +108,12 @@ func NewSetValue(elements ...AttributeValue) (AttributeValue, error) {
 			return AttributeValue{}, fmt.Errorf("%w: set elements must be distinct", ErrInvalidAttributeValue)
 		}
 	}
-	value := AttributeValue{kind: KindSet, elements: sorted}
-	if err := checkValueSize(value); err != nil {
-		return AttributeValue{}, err
-	}
-	return value, nil
+	return AttributeValue{kind: KindSet, elements: sorted}, nil
 }
 
-// NewRecordValue builds a record from its fields, nested at most 4 levels deep.
+// NewRecordValue builds a record from its fields.
 func NewRecordValue(fields map[AttributeName]AttributeValue) (AttributeValue, error) {
 	copied := make(map[AttributeName]AttributeValue, len(fields))
-	maxChildDepth := 0
 	for name, value := range fields {
 		if !validAttributeNameValue(name) {
 			return AttributeValue{}, fmt.Errorf("%w: field name is invalid", ErrInvalidAttributeValue)
@@ -142,19 +121,9 @@ func NewRecordValue(fields map[AttributeName]AttributeValue) (AttributeValue, er
 		if !validValueKind(value.kind) {
 			return AttributeValue{}, fmt.Errorf("%w: record field value is invalid", ErrInvalidAttributeValue)
 		}
-		if depth := recordDepth(value); depth > maxChildDepth {
-			maxChildDepth = depth
-		}
 		copied[name] = value
 	}
-	if maxChildDepth+1 > maxRecordDepth {
-		return AttributeValue{}, fmt.Errorf("%w: record must be nested at most %d levels deep", ErrInvalidAttributeValue, maxRecordDepth)
-	}
-	value := AttributeValue{kind: KindRecord, fields: copied}
-	if err := checkValueSize(value); err != nil {
-		return AttributeValue{}, err
-	}
-	return value, nil
+	return AttributeValue{kind: KindRecord, fields: copied}, nil
 }
 
 // Kind is the kind of the value.
@@ -283,28 +252,4 @@ func compareScalars(a, b AttributeValue) int {
 	default:
 		return 0
 	}
-}
-
-func recordDepth(v AttributeValue) int {
-	if v.kind != KindRecord {
-		return 0
-	}
-	maxChildDepth := 0
-	for _, field := range v.fields {
-		if depth := recordDepth(field); depth > maxChildDepth {
-			maxChildDepth = depth
-		}
-	}
-	return maxChildDepth + 1
-}
-
-func checkValueSize(v AttributeValue) error {
-	data, err := v.MarshalJSON()
-	if err != nil {
-		return err
-	}
-	if len(data) > maxValueBytes {
-		return fmt.Errorf("%w: JSON form must be at most %d bytes", ErrInvalidAttributeValue, maxValueBytes)
-	}
-	return nil
 }

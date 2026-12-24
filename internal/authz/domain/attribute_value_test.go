@@ -3,7 +3,7 @@ package domain_test
 import (
 	"encoding/json"
 	"errors"
-	"strings"
+	"fmt"
 	"testing"
 
 	"github.com/shodo/gac/internal/authz/domain"
@@ -54,6 +54,8 @@ func mustRecordValue(t *testing.T, fields map[domain.AttributeName]domain.Attrib
 	return value
 }
 
+// TestAttributeValue_ScalarsWithinTheRulesAreAccepted verifies every scalar kind holds a value
+// inside its domain rules, so callers never see a truncated or coerced scalar.
 func TestAttributeValue_ScalarsWithinTheRulesAreAccepted(t *testing.T) {
 	// Setup
 	values := []struct {
@@ -248,30 +250,24 @@ func TestAttributeValue_DuplicateSetElementsAreRejected(t *testing.T) {
 	}
 }
 
-// TestAttributeValue_SetOfMoreThan100ElementsIsRejected verifies the 100-element limit holds while
-// a set of exactly 100 elements is accepted.
-func TestAttributeValue_SetOfMoreThan100ElementsIsRejected(t *testing.T) {
+// TestAttributeValue_SetOfManyElementsIsAccepted verifies a set has no element limit, so a set of
+// 1000 distinct strings is created.
+func TestAttributeValue_SetOfManyElementsIsAccepted(t *testing.T) {
 	// Setup
-	accepted := make([]domain.AttributeValue, 100)
-	rejected := make([]domain.AttributeValue, 101)
-	for i := range rejected {
-		value := mustLongValue(t, int64(i))
-		if i < len(accepted) {
-			accepted[i] = value
-		}
-		rejected[i] = value
+	elements := make([]domain.AttributeValue, 1000)
+	for i := range elements {
+		elements[i] = mustStringValue(t, fmt.Sprintf("element%d", i))
 	}
 
 	// SUT
-	_, acceptedErr := domain.NewSetValue(accepted...)
-	_, rejectedErr := domain.NewSetValue(rejected...)
+	value, err := domain.NewSetValue(elements...)
 
 	// Assert
-	if acceptedErr != nil {
-		t.Errorf("NewSetValue with 100 elements: %v", acceptedErr)
+	if err != nil {
+		t.Fatalf("NewSetValue with 1000 elements: %v", err)
 	}
-	if !errors.Is(rejectedErr, domain.ErrInvalidAttributeValue) {
-		t.Errorf("NewSetValue with 101 elements error = %v, want ErrInvalidAttributeValue", rejectedErr)
+	if got := len(value.Elements()); got != len(elements) {
+		t.Errorf("Elements() has %d entries, want %d", got, len(elements))
 	}
 }
 
@@ -362,86 +358,15 @@ func nestedRecord(t *testing.T, levels int) domain.AttributeValue {
 	return value
 }
 
-// TestAttributeValue_RecordNestedTooDeepIsRejected verifies records are accepted up to 4 levels
-// deep and rejected at 5, so values cannot grow without bound.
-func TestAttributeValue_RecordNestedTooDeepIsRejected(t *testing.T) {
-	// Setup
-	accepted := nestedRecord(t, 4)
-	rejectedInner := nestedRecord(t, 4)
-	field := mustAttributeName(t, "field")
-
+// TestAttributeValue_DeeplyNestedRecordIsAccepted verifies a record has no depth limit, so a
+// record nested 10 levels deep is created.
+func TestAttributeValue_DeeplyNestedRecordIsAccepted(t *testing.T) {
 	// SUT
-	_, rejectedErr := domain.NewRecordValue(map[domain.AttributeName]domain.AttributeValue{field: rejectedInner})
+	value := nestedRecord(t, 10)
 
 	// Assert
-	if accepted.Kind() != domain.KindRecord {
-		t.Fatalf("4-level record Kind() = %v, want record", accepted.Kind())
-	}
-	if !errors.Is(rejectedErr, domain.ErrInvalidAttributeValue) {
-		t.Fatalf("NewRecordValue with 5 levels error = %v, want ErrInvalidAttributeValue", rejectedErr)
-	}
-}
-
-// TestAttributeValue_ValueAtSizeLimitIsAccepted verifies the size limit applies to the JSON form, so
-// a string whose JSON form is exactly 4096 bytes is accepted.
-func TestAttributeValue_ValueAtSizeLimitIsAccepted(t *testing.T) {
-	// Setup
-	text := strings.Repeat("a", 4094)
-
-	// SUT
-	value, err := domain.NewStringValue(text)
-
-	// Assert
-	if err != nil {
-		t.Fatalf("NewStringValue with 4096-byte JSON form: %v", err)
-	}
-	if data, marshalErr := json.Marshal(value); marshalErr != nil || len(data) != 4096 {
-		t.Errorf("JSON form has %d bytes (error %v), want 4096", len(data), marshalErr)
-	}
-}
-
-// TestAttributeValue_ValueOverSizeLimitIsRejected verifies strings and records whose JSON form
-// exceeds 4096 bytes are refused.
-func TestAttributeValue_ValueOverSizeLimitIsRejected(t *testing.T) {
-	// Setup
-	longText := strings.Repeat("a", 4095)
-	recordField := mustAttributeName(t, "field")
-	recordText := strings.Repeat("a", 4090)
-	cases := []struct {
-		name string
-		run  func() error
-	}{
-		{
-			name: "long string",
-			run: func() error {
-				_, err := domain.NewStringValue(longText)
-				return err
-			},
-		},
-		{
-			name: "record",
-			run: func() error {
-				fieldValue := mustStringValue(t, recordText)
-				_, err := domain.NewRecordValue(map[domain.AttributeName]domain.AttributeValue{
-					recordField: fieldValue,
-				})
-				return err
-			},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			// Setup
-			run := tc.run
-
-			// SUT
-			err := run()
-
-			// Assert
-			if !errors.Is(err, domain.ErrInvalidAttributeValue) {
-				t.Fatalf("error = %v, want ErrInvalidAttributeValue", err)
-			}
-		})
+	if value.Kind() != domain.KindRecord {
+		t.Fatalf("10-level record Kind() = %v, want record", value.Kind())
 	}
 }
 
@@ -489,19 +414,19 @@ func TestAttributeValue_CanonicalFormFromConstructors(t *testing.T) {
 }
 
 // TestAttributeValue_ElementsReturnsACopy verifies changing the slice returned by Elements does
-// not change the immutable value.
+// not change the immutable value, compared with a value built independently.
 func TestAttributeValue_ElementsReturnsACopy(t *testing.T) {
 	// Setup
 	set := mustSetValue(t, mustStringValue(t, "a"), mustStringValue(t, "b"))
-	original := set.Elements()
+	want := mustSetValue(t, mustStringValue(t, "a"), mustStringValue(t, "b"))
 	elements := set.Elements()
 
 	// SUT
 	elements[0] = mustStringValue(t, "changed")
 
 	// Assert
-	if got := set.Elements()[0]; !got.Equal(original[0]) {
-		t.Errorf("set element changed to %v, want %v unchanged", got, original[0])
+	if !set.Equal(want) {
+		t.Error("set changed after mutating the slice returned by Elements()")
 	}
 }
 

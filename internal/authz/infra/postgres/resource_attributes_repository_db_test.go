@@ -6,14 +6,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
-	"sync"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/shodo/gac/internal/authz/domain"
 	"github.com/shodo/gac/internal/authz/infra/postgres"
+)
+
+const ungrantedLocksInCurrentDatabaseSQL = `SELECT count(*)
+	FROM pg_locks
+	WHERE NOT granted
+	  AND pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())`
+
+const (
+	lockWaitPollInterval = 10 * time.Millisecond
+	lockWaitTimeout      = 5 * time.Second
 )
 
 func mustStoreAttributesRepository(t *testing.T, pool *pgxpool.Pool) *postgres.ResourceAttributesRepository {
@@ -88,7 +98,6 @@ func assertAttributeErrorIsOtherFailure(t *testing.T, err error) {
 		domain.ErrResourceNotFound,
 		domain.ErrInvalidAttributeName,
 		domain.ErrInvalidAttributeValue,
-		domain.ErrTooManyAttributes,
 	} {
 		if errors.Is(err, sentinel) {
 			t.Errorf("error = %v, must not match %v", err, sentinel)
@@ -215,6 +224,177 @@ func TestResourceAttributes_SetThenGetRoundTripOfEveryKind(t *testing.T) {
 	assertTestAttributes(t, got, want)
 }
 
+// TestResourceAttributes_SeveralAttributesChangeAtOnce verifies applying overwrites and removals
+// in one call updates the stored resource atomically and leaves exactly the expected attributes.
+func TestResourceAttributes_SeveralAttributesChangeAtOnce(t *testing.T) {
+	t.Parallel()
+	// Setup
+	ctx := testContext(t)
+	pool := newDatabase(t)
+	resources := mustStoreRepository(t, pool)
+	attributes := mustStoreAttributesRepository(t, pool)
+	urn := mustTestURN(t, "acme", "document", "42")
+	if err := resources.Add(ctx, mustTestResource(t, urn)); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	team := mustTestAttributeName(t, "team")
+	classification := mustTestAttributeName(t, "classification")
+	draft := mustTestAttributeName(t, "draft")
+	if err := updateTestAttributes(t, ctx, attributes, urn,
+		domain.SetAttribute(team, mustTestAttributeValue(t, `"A"`)),
+		domain.SetAttribute(classification, mustTestAttributeValue(t, `"confidential"`)),
+		domain.SetAttribute(draft, mustTestAttributeValue(t, `true`)),
+	); err != nil {
+		t.Fatalf("initial Update: %v", err)
+	}
+
+	// SUT
+	err := updateTestAttributes(t, ctx, attributes, urn,
+		domain.SetAttribute(team, mustTestAttributeValue(t, `"B"`)),
+		domain.SetAttribute(classification, mustTestAttributeValue(t, `"public"`)),
+		domain.RemoveAttribute(draft),
+	)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	got, err := attributes.Get(ctx, urn)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	assertTestAttributes(t, got, map[string]string{
+		"team":           `"B"`,
+		"classification": `"public"`,
+	})
+}
+
+// TestResourceAttributes_RemovingAnAttribute verifies removing one attribute from a stored
+// resource deletes it and leaves the other attributes unchanged.
+func TestResourceAttributes_RemovingAnAttribute(t *testing.T) {
+	t.Parallel()
+	// Setup
+	ctx := testContext(t)
+	pool := newDatabase(t)
+	resources := mustStoreRepository(t, pool)
+	attributes := mustStoreAttributesRepository(t, pool)
+	urn := mustTestURN(t, "acme", "document", "42")
+	if err := resources.Add(ctx, mustTestResource(t, urn)); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	team := mustTestAttributeName(t, "team")
+	draft := mustTestAttributeName(t, "draft")
+	if err := updateTestAttributes(t, ctx, attributes, urn,
+		domain.SetAttribute(team, mustTestAttributeValue(t, `"A"`)),
+		domain.SetAttribute(draft, mustTestAttributeValue(t, `true`)),
+	); err != nil {
+		t.Fatalf("initial Update: %v", err)
+	}
+
+	// SUT
+	err := updateTestAttributes(t, ctx, attributes, urn, domain.RemoveAttribute(draft))
+
+	// Assert
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	got, err := attributes.Get(ctx, urn)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	assertTestAttributes(t, got, map[string]string{"team": `"A"`})
+}
+
+// TestResourceAttributes_ChangingManyAttributesAtOnce verifies a resource has no attribute limit,
+// so changes setting 1000 distinct names are stored and read back.
+func TestResourceAttributes_ChangingManyAttributesAtOnce(t *testing.T) {
+	t.Parallel()
+	// Setup
+	ctx := testContext(t)
+	pool := newDatabase(t)
+	resources := mustStoreRepository(t, pool)
+	attributes := mustStoreAttributesRepository(t, pool)
+	urn := mustTestURN(t, "acme", "document", "42")
+	if err := resources.Add(ctx, mustTestResource(t, urn)); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	rawChanges := make([]domain.AttributeChange, 1000)
+	want := make(map[string]string, len(rawChanges))
+	for i := range rawChanges {
+		name := fmt.Sprintf("attribute%d", i)
+		rawChanges[i] = domain.SetAttribute(mustTestAttributeName(t, name), mustTestAttributeValue(t, `"value"`))
+		want[name] = `"value"`
+	}
+
+	// SUT
+	err := updateTestAttributes(t, ctx, attributes, urn, rawChanges...)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	got, err := attributes.Get(ctx, urn)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	assertTestAttributes(t, got, want)
+}
+
+// TestResourceAttributes_DatabaseFailureAfterDeleteLeavesOriginalAttributes verifies a database
+// failure on the upsert rolls the whole transaction back, so attributes deleted before it remain.
+func TestResourceAttributes_DatabaseFailureAfterDeleteLeavesOriginalAttributes(t *testing.T) {
+	t.Parallel()
+	// Setup
+	ctx := testContext(t)
+	pool := newDatabase(t)
+	resources := mustStoreRepository(t, pool)
+	attributes := mustStoreAttributesRepository(t, pool)
+	urn := mustTestURN(t, "acme", "document", "42")
+	if err := resources.Add(ctx, mustTestResource(t, urn)); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	team := mustTestAttributeName(t, "team")
+	draft := mustTestAttributeName(t, "draft")
+	if err := updateTestAttributes(t, ctx, attributes, urn,
+		domain.SetAttribute(team, mustTestAttributeValue(t, `"A"`)),
+		domain.SetAttribute(draft, mustTestAttributeValue(t, `true`)),
+	); err != nil {
+		t.Fatalf("initial Update: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `CREATE FUNCTION reject_resource_attribute_upsert() RETURNS trigger AS $$
+		BEGIN
+			RAISE EXCEPTION 'rejecting attribute upsert';
+		END;
+		$$ LANGUAGE plpgsql`); err != nil {
+		t.Fatalf("creating rejecting function: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `CREATE TRIGGER reject_resource_attribute_upsert
+		BEFORE INSERT OR UPDATE ON resource_attributes
+		FOR EACH ROW EXECUTE FUNCTION reject_resource_attribute_upsert()`); err != nil {
+		t.Fatalf("creating rejecting trigger: %v", err)
+	}
+	changes := mustTestAttributeChanges(t,
+		domain.SetAttribute(team, mustTestAttributeValue(t, `"B"`)),
+		domain.RemoveAttribute(draft),
+	)
+
+	// SUT
+	err := attributes.Update(ctx, urn, func(aggregate *domain.ResourceAttributes) error {
+		return aggregate.Apply(changes)
+	})
+
+	// Assert
+	assertAttributeErrorIsOtherFailure(t, err)
+	got, err := attributes.Get(ctx, urn)
+	if err != nil {
+		t.Fatalf("Get after failed Update: %v", err)
+	}
+	assertTestAttributes(t, got, map[string]string{
+		"team":  `"A"`,
+		"draft": `true`,
+	})
+}
+
 // TestResourceAttributes_ErrorFromChangeWritesNothingAndReachesTheCaller verifies an error returned
 // by change rolls the transaction back, leaves stored attributes unchanged, and reaches the caller
 // unchanged.
@@ -261,7 +441,7 @@ func TestResourceAttributes_ErrorFromChangeWritesNothingAndReachesTheCaller(t *t
 
 // TestResourceAttributes_ConcurrentChangesToDifferentAttributesBothSurvive verifies two simultaneous
 // changes to different attributes of one resource are applied one after the other instead of one
-// overwriting the other.
+// overwriting the other, proving the second waits for the first's resource lock.
 func TestResourceAttributes_ConcurrentChangesToDifferentAttributesBothSurvive(t *testing.T) {
 	t.Parallel()
 	// Setup
@@ -273,29 +453,48 @@ func TestResourceAttributes_ConcurrentChangesToDifferentAttributesBothSurvive(t 
 	if err := resources.Add(ctx, mustTestResource(t, urn)); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-	changes := []domain.AttributeChanges{
-		mustTestAttributeChanges(t, domain.SetAttribute(mustTestAttributeName(t, "team"), mustTestAttributeValue(t, `"A"`))),
-		mustTestAttributeChanges(t, domain.SetAttribute(mustTestAttributeName(t, "owner"), mustTestAttributeValue(t, `"alice"`))),
-	}
-	start := make(chan struct{})
-	results := make(chan error, len(changes))
+	firstChanges := mustTestAttributeChanges(t,
+		domain.SetAttribute(mustTestAttributeName(t, "team"), mustTestAttributeValue(t, `"A"`)),
+	)
+	secondChanges := mustTestAttributeChanges(t,
+		domain.SetAttribute(mustTestAttributeName(t, "owner"), mustTestAttributeValue(t, `"alice"`)),
+	)
+	firstEntered := make(chan struct{})
+	secondDone := make(chan struct{})
+	firstResult := make(chan error, 1)
+	secondResult := make(chan error, 1)
 
 	// SUT
-	for i := range changes {
-		go func() {
-			<-start
-			results <- attributes.Update(ctx, urn, func(aggregate *domain.ResourceAttributes) error {
-				return aggregate.Apply(changes[i])
-			})
-		}()
-	}
-	close(start)
+	go func() {
+		firstResult <- attributes.Update(ctx, urn, func(aggregate *domain.ResourceAttributes) error {
+			close(firstEntered)
+			if err := waitForUngrantedLock(ctx, pool); err != nil {
+				return err
+			}
+			select {
+			case <-secondDone:
+				return errors.New("second Update completed while the first held the resource lock")
+			default:
+			}
+			return aggregate.Apply(firstChanges)
+		})
+	}()
+	<-firstEntered
+	go func() {
+		secondResult <- attributes.Update(ctx, urn, func(aggregate *domain.ResourceAttributes) error {
+			return aggregate.Apply(secondChanges)
+		})
+		close(secondDone)
+	}()
+	firstErr := <-firstResult
+	secondErr := <-secondResult
 
 	// Assert
-	for range changes {
-		if err := <-results; err != nil {
-			t.Errorf("Update error: %v", err)
-		}
+	if firstErr != nil {
+		t.Errorf("first Update error: %v", firstErr)
+	}
+	if secondErr != nil {
+		t.Errorf("second Update error: %v", secondErr)
 	}
 	got, err := attributes.Get(ctx, urn)
 	if err != nil {
@@ -307,77 +506,20 @@ func TestResourceAttributes_ConcurrentChangesToDifferentAttributesBothSurvive(t 
 	})
 }
 
-// TestResourceAttributes_ConcurrentChangesCannotExceedTheLimit verifies two simultaneous changes
-// that would each add a 101st attribute result in one success and one "too many attributes" error,
-// holding the first transaction open until the second change has started.
-func TestResourceAttributes_ConcurrentChangesCannotExceedTheLimit(t *testing.T) {
-	t.Parallel()
-	// Setup
-	ctx := testContext(t)
-	pool := newDatabase(t)
-	resources := mustStoreRepository(t, pool)
-	attributes := mustStoreAttributesRepository(t, pool)
-	urn := mustTestURN(t, "acme", "document", "42")
-	if err := resources.Add(ctx, mustTestResource(t, urn)); err != nil {
-		t.Fatalf("Add: %v", err)
-	}
-	initial := make([]domain.AttributeChange, 99)
-	for i := range initial {
-		name := mustTestAttributeName(t, "attribute"+itoa(i))
-		initial[i] = domain.SetAttribute(name, mustTestAttributeValue(t, `"value"`))
-	}
-	if err := updateTestAttributes(t, ctx, attributes, urn, initial...); err != nil {
-		t.Fatalf("initial Update: %v", err)
-	}
-	changes := []domain.AttributeChanges{
-		mustTestAttributeChanges(t, domain.SetAttribute(mustTestAttributeName(t, "newA"), mustTestAttributeValue(t, `"A"`))),
-		mustTestAttributeChanges(t, domain.SetAttribute(mustTestAttributeName(t, "newB"), mustTestAttributeValue(t, `"B"`))),
-	}
-	start := make(chan struct{})
-	secondStarted := make(chan struct{})
-	var barrier sync.Once
-	results := make(chan error, len(changes))
-
-	// SUT
-	for i := range changes {
-		go func() {
-			<-start
-			if i == 1 {
-				close(secondStarted)
-			}
-			results <- attributes.Update(ctx, urn, func(aggregate *domain.ResourceAttributes) error {
-				barrier.Do(func() {
-					<-secondStarted
-				})
-				return aggregate.Apply(changes[i])
-			})
-		}()
-	}
-	close(start)
-
-	// Assert
-	succeeded := 0
-	tooMany := 0
-	for range changes {
-		err := <-results
-		switch {
-		case err == nil:
-			succeeded++
-		case errors.Is(err, domain.ErrTooManyAttributes):
-			tooMany++
-		default:
-			t.Errorf("unexpected Update error: %v", err)
+func waitForUngrantedLock(ctx context.Context, pool *pgxpool.Pool) error {
+	deadline := time.Now().Add(lockWaitTimeout)
+	for {
+		var waiting int
+		if err := pool.QueryRow(ctx, ungrantedLocksInCurrentDatabaseSQL).Scan(&waiting); err != nil {
+			return fmt.Errorf("checking pg_locks: %w", err)
 		}
-	}
-	if succeeded != 1 || tooMany != 1 {
-		t.Errorf("Update results: %d succeeded, %d too many; want 1 and 1", succeeded, tooMany)
-	}
-	got, err := attributes.Get(ctx, urn)
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-	if len(got.Names()) != 100 {
-		t.Errorf("attributes count = %d, want 100", len(got.Names()))
+		if waiting > 0 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("timed out waiting for the second Update to wait for a lock")
+		}
+		time.Sleep(lockWaitPollInterval)
 	}
 }
 
@@ -420,14 +562,10 @@ func TestResourceAttributes_ReAddedResourceHasNoAttributes(t *testing.T) {
 }
 
 // TestResourceAttributes_StoredRowBreakingRulesIsOtherFailure verifies a directly stored row whose
-// kind mismatches its value or whose value exceeds a domain limit is reported as an other failure,
-// matching no domain sentinel.
+// kind mismatches its value or whose value breaks a value rule (a set of mixed kinds) is reported
+// as an other failure, matching no domain sentinel.
 func TestResourceAttributes_StoredRowBreakingRulesIsOtherFailure(t *testing.T) {
 	t.Parallel()
-	overLimitString, err := json.Marshal(strings.Repeat("a", 5000))
-	if err != nil {
-		t.Fatalf("marshaling over-limit string: %v", err)
-	}
 	cases := []struct {
 		name  string
 		setup func(t *testing.T, ctx context.Context, pool *pgxpool.Pool, resourceID any)
@@ -444,10 +582,10 @@ func TestResourceAttributes_StoredRowBreakingRulesIsOtherFailure(t *testing.T) {
 			},
 		},
 		{
-			name: "over-limit value",
+			name: "invalid value",
 			setup: func(t *testing.T, ctx context.Context, pool *pgxpool.Pool, resourceID any) {
-				if _, err := pool.Exec(ctx, insertTestAttributeSQL, resourceID, "team", "string", string(overLimitString)); err != nil {
-					t.Fatalf("inserting over-limit row: %v", err)
+				if _, err := pool.Exec(ctx, insertTestAttributeSQL, resourceID, "team", "set", `["a",1]`); err != nil {
+					t.Fatalf("inserting invalid row: %v", err)
 				}
 			},
 		},
@@ -484,7 +622,6 @@ func TestResourceAttributes_ErrorsAreNotMixed(t *testing.T) {
 		{"resource not found", domain.ErrResourceNotFound},
 		{"invalid attribute name", domain.ErrInvalidAttributeName},
 		{"invalid attribute value", domain.ErrInvalidAttributeValue},
-		{"too many attributes", domain.ErrTooManyAttributes},
 	}
 	cases := []struct {
 		name string
@@ -555,19 +692,4 @@ func TestResourceAttributes_DatabaseFailureIsNotReportedAsADomainError(t *testin
 	// Assert
 	assertAttributeErrorIsOtherFailure(t, getErr)
 	assertAttributeErrorIsOtherFailure(t, updateErr)
-}
-
-func itoa(n int) string {
-	const digits = "0123456789"
-	if n == 0 {
-		return "0"
-	}
-	var buffer [20]byte
-	pos := len(buffer)
-	for n > 0 {
-		pos--
-		buffer[pos] = digits[n%10]
-		n /= 10
-	}
-	return string(buffer[pos:])
 }

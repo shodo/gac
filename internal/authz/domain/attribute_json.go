@@ -21,10 +21,29 @@ const (
 	jsonSetClose    = ']'
 	jsonRecordOpen  = '{'
 	jsonRecordClose = '}'
+	doubleQuote     = '"'
+	escapeBackslash = '\\'
+	unicodeEscape   = 'u'
+	hexDigitZero    = '0'
+	hexDigitNine    = '9'
+	hexLowerA       = 'a'
+	hexLowerF       = 'f'
+	hexUpperA       = 'A'
+	hexUpperF       = 'F'
 
-	malformedJSONMessage = "%w: malformed JSON"
-	integerBase          = 10
-	int64Bits            = 64
+	malformedJSONMessage      = "%w: malformed JSON"
+	invalidSurrogateMessage   = "%w: unpaired UTF-16 surrogate escape"
+	integerBase               = 10
+	int64Bits                 = 64
+	hexBase                   = 16
+	hexLetterOffset           = 10
+	hexDigitsPerCodeUnit      = 4
+	unicodeEscapePrefixLength = 2
+
+	highSurrogateMin = 0xD800
+	highSurrogateMax = 0xDBFF
+	lowSurrogateMin  = 0xDC00
+	lowSurrogateMax  = 0xDFFF
 )
 
 var integerLiteralRegexp = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
@@ -34,9 +53,12 @@ func ParseAttributeValue(data []byte) (AttributeValue, error) {
 	if !utf8.Valid(data) {
 		return AttributeValue{}, fmt.Errorf("%w: must be valid UTF-8", ErrInvalidAttributeValue)
 	}
+	if err := checkUTF16Surrogates(data); err != nil {
+		return AttributeValue{}, err
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	value, err := parseAttributeValue(dec, 0)
+	value, err := parseAttributeValue(dec)
 	if err != nil {
 		return AttributeValue{}, err
 	}
@@ -49,7 +71,87 @@ func ParseAttributeValue(data []byte) (AttributeValue, error) {
 	return value, nil
 }
 
-func parseAttributeValue(dec *json.Decoder, depth int) (AttributeValue, error) {
+// checkUTF16Surrogates rejects unpaired UTF-16 surrogate escapes before encoding/json can
+// silently replace them with U+FFFD.
+func checkUTF16Surrogates(data []byte) error {
+	inString := false
+	for i := 0; i < len(data); i++ {
+		b := data[i]
+		if !inString {
+			if b == doubleQuote {
+				inString = true
+			}
+			continue
+		}
+		switch b {
+		case doubleQuote:
+			inString = false
+		case escapeBackslash:
+			i++
+			if i >= len(data) {
+				return nil
+			}
+			if data[i] != unicodeEscape {
+				continue
+			}
+			highStart := i + 1
+			codeUnit, ok := parseCodeUnit(data, highStart)
+			if !ok {
+				return nil
+			}
+			switch {
+			case codeUnit >= lowSurrogateMin && codeUnit <= lowSurrogateMax:
+				return fmt.Errorf(invalidSurrogateMessage, ErrInvalidAttributeValue)
+			case codeUnit >= highSurrogateMin && codeUnit <= highSurrogateMax:
+				lowEscapeStart := highStart + hexDigitsPerCodeUnit
+				if lowEscapeStart+1 >= len(data) ||
+					data[lowEscapeStart] != escapeBackslash ||
+					data[lowEscapeStart+1] != unicodeEscape {
+					return fmt.Errorf(invalidSurrogateMessage, ErrInvalidAttributeValue)
+				}
+				lowStart := lowEscapeStart + unicodeEscapePrefixLength
+				low, ok := parseCodeUnit(data, lowStart)
+				if !ok || low < lowSurrogateMin || low > lowSurrogateMax {
+					return fmt.Errorf(invalidSurrogateMessage, ErrInvalidAttributeValue)
+				}
+				i = lowStart + hexDigitsPerCodeUnit - 1
+			default:
+				i = highStart + hexDigitsPerCodeUnit - 1
+			}
+		}
+	}
+	return nil
+}
+
+func parseCodeUnit(data []byte, start int) (rune, bool) {
+	if start < 0 || start+hexDigitsPerCodeUnit > len(data) {
+		return 0, false
+	}
+	var codeUnit rune
+	for _, b := range data[start : start+hexDigitsPerCodeUnit] {
+		digit, ok := hexDigitValue(b)
+		if !ok {
+			return 0, false
+		}
+		codeUnit = codeUnit*hexBase + digit
+	}
+	return codeUnit, true
+}
+
+func hexDigitValue(b byte) (rune, bool) {
+	switch {
+	case b >= hexDigitZero && b <= hexDigitNine:
+		return rune(b - hexDigitZero), true
+	case b >= hexLowerA && b <= hexLowerF:
+		return rune(b-hexLowerA) + hexLetterOffset, true
+	case b >= hexUpperA && b <= hexUpperF:
+		return rune(b-hexUpperA) + hexLetterOffset, true
+	default:
+		return 0, false
+	}
+}
+
+func parseAttributeValue(dec *json.Decoder) (AttributeValue, error) {
 	token, err := dec.Token()
 	if err != nil {
 		if errors.Is(err, io.EOF) {
@@ -57,13 +159,17 @@ func parseAttributeValue(dec *json.Decoder, depth int) (AttributeValue, error) {
 		}
 		return AttributeValue{}, fmt.Errorf(malformedJSONMessage, ErrInvalidAttributeValue)
 	}
+	return parseTokenValue(dec, token)
+}
+
+func parseTokenValue(dec *json.Decoder, token json.Token) (AttributeValue, error) {
 	switch t := token.(type) {
 	case json.Delim:
 		switch t {
 		case jsonSetOpen:
-			return parseSetValue(dec, depth)
+			return parseSetValue(dec)
 		case jsonRecordOpen:
-			return parseRecordValue(dec, depth)
+			return parseRecordValue(dec)
 		default:
 			return AttributeValue{}, fmt.Errorf("%w: unexpected delimiter", ErrInvalidAttributeValue)
 		}
@@ -80,10 +186,17 @@ func parseAttributeValue(dec *json.Decoder, depth int) (AttributeValue, error) {
 	}
 }
 
-func parseSetValue(dec *json.Decoder, depth int) (AttributeValue, error) {
+func parseSetValue(dec *json.Decoder) (AttributeValue, error) {
 	elements := make([]AttributeValue, 0)
 	for dec.More() {
-		element, err := parseAttributeValue(dec, depth)
+		token, err := dec.Token()
+		if err != nil {
+			return AttributeValue{}, fmt.Errorf(malformedJSONMessage, ErrInvalidAttributeValue)
+		}
+		if delim, ok := token.(json.Delim); ok && (delim == jsonSetOpen || delim == jsonRecordOpen) {
+			return AttributeValue{}, fmt.Errorf("%w: set elements must be scalars", ErrInvalidAttributeValue)
+		}
+		element, err := parseTokenValue(dec, token)
 		if err != nil {
 			return AttributeValue{}, err
 		}
@@ -95,11 +208,7 @@ func parseSetValue(dec *json.Decoder, depth int) (AttributeValue, error) {
 	return NewSetValue(elements...)
 }
 
-func parseRecordValue(dec *json.Decoder, depth int) (AttributeValue, error) {
-	recordDepth := depth + 1
-	if recordDepth > maxRecordDepth {
-		return AttributeValue{}, fmt.Errorf("%w: record must be nested at most %d levels deep", ErrInvalidAttributeValue, maxRecordDepth)
-	}
+func parseRecordValue(dec *json.Decoder) (AttributeValue, error) {
 	fields := make(map[AttributeName]AttributeValue)
 	seen := make(map[string]struct{})
 	for dec.More() {
@@ -119,7 +228,7 @@ func parseRecordValue(dec *json.Decoder, depth int) (AttributeValue, error) {
 		if err != nil {
 			return AttributeValue{}, fmt.Errorf("%w: field name is invalid", ErrInvalidAttributeValue)
 		}
-		value, err := parseAttributeValue(dec, recordDepth)
+		value, err := parseAttributeValue(dec)
 		if err != nil {
 			return AttributeValue{}, err
 		}

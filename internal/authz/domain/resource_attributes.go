@@ -1,21 +1,14 @@
 package domain
 
 import (
-	"errors"
 	"fmt"
 	"sort"
 )
 
 const (
-	maxAttributesPerResource     = 100
 	invalidAttributeNameMessage  = "%w: attribute name is invalid"
 	invalidAttributeValueMessage = "%w: attribute value is invalid"
-	tooManyAttributesMessage     = "%w: at most %d attributes per resource"
 )
-
-// ErrTooManyAttributes is returned when a resource would hold more than the maximum number of
-// attributes.
-var ErrTooManyAttributes = errors.New("too many attributes")
 
 // ResourceAttributes is the set of attributes of one resource. Changes are applied atomically.
 type ResourceAttributes struct {
@@ -23,14 +16,10 @@ type ResourceAttributes struct {
 	values map[AttributeName]AttributeValue
 }
 
-// NewResourceAttributes builds the attributes of a resource, validating the URN, names, values and
-// count.
+// NewResourceAttributes builds the attributes of a resource, validating the URN, names and values.
 func NewResourceAttributes(urn ResourceURN, values map[AttributeName]AttributeValue) (*ResourceAttributes, error) {
 	if urn == (ResourceURN{}) {
 		return nil, fmt.Errorf("%w: resource URN is zero", ErrInvalidResourceURN)
-	}
-	if len(values) > maxAttributesPerResource {
-		return nil, fmt.Errorf(tooManyAttributesMessage, ErrTooManyAttributes, maxAttributesPerResource)
 	}
 	copied := make(map[AttributeName]AttributeValue, len(values))
 	for name, value := range values {
@@ -66,8 +55,7 @@ func (a *ResourceAttributes) Value(name AttributeName) (AttributeValue, bool) {
 	return value, ok
 }
 
-// Apply applies all changes or none: the resulting set must still hold at most the maximum number
-// of attributes.
+// Apply applies all changes or none.
 func (a *ResourceAttributes) Apply(changes AttributeChanges) error {
 	next := make(map[AttributeName]AttributeValue, len(a.values)+len(changes.changes))
 	for name, value := range a.values {
@@ -85,9 +73,6 @@ func (a *ResourceAttributes) Apply(changes AttributeChanges) error {
 			return fmt.Errorf(invalidAttributeValueMessage, ErrInvalidAttributeValue)
 		}
 		next[change.name] = change.value
-	}
-	if len(next) > maxAttributesPerResource {
-		return fmt.Errorf(tooManyAttributesMessage, ErrTooManyAttributes, maxAttributesPerResource)
 	}
 	a.values = next
 	return nil

@@ -19,16 +19,17 @@ const (
 		WHERE r.urn_tenant = $1 AND r.urn_type = $2 AND r.urn_id = $3`
 	lockResourceSQL = `SELECT id FROM resources
 		WHERE urn_tenant = $1 AND urn_type = $2 AND urn_id = $3
-		FOR UPDATE`
+		FOR NO KEY UPDATE`
 	listAttributesByResourceSQL = `SELECT name, kind, value
 		FROM resource_attributes
 		WHERE resource_id = $1`
-	upsertAttributeSQL = `INSERT INTO resource_attributes (resource_id, name, kind, value)
-		VALUES ($1, $2, $3, $4)
+	deleteAttributesSQL = `DELETE FROM resource_attributes
+		WHERE resource_id = $1 AND name = ANY($2::text[])`
+	upsertAttributesSQL = `INSERT INTO resource_attributes (resource_id, name, kind, value)
+		SELECT $1, t.name, t.kind, t.value
+		FROM unnest($2::text[], $3::text[], $4::jsonb[]) AS t(name, kind, value)
 		ON CONFLICT (resource_id, name) DO UPDATE
 		SET kind = EXCLUDED.kind, value = EXCLUDED.value`
-	deleteAttributeSQL = `DELETE FROM resource_attributes
-		WHERE resource_id = $1 AND name = $2`
 
 	gettingAttributesErrorFormat  = "getting attributes of %s: %w"
 	updatingAttributesErrorFormat = "updating attributes of %s: %w"
@@ -130,22 +131,23 @@ func (r *ResourceAttributesRepository) Update(ctx context.Context, urn domain.Re
 		return err
 	}
 
-	newValues := make(map[domain.AttributeName]domain.AttributeValue, len(attributes.Names()))
+	removedNames := make([]string, 0)
+	for name := range oldValues {
+		if _, ok := attributes.Value(name); !ok {
+			removedNames = append(removedNames, name.String())
+		}
+	}
+	if len(removedNames) > 0 {
+		if _, err := tx.Exec(ctx, deleteAttributesSQL, resourceID, removedNames); err != nil {
+			return fmt.Errorf(updatingAttributesErrorFormat, urn, fmt.Errorf("deleting attributes: %w", err))
+		}
+	}
+
+	changedNames := make([]string, 0)
+	changedKinds := make([]string, 0)
+	changedValues := make([]string, 0)
 	for _, name := range attributes.Names() {
 		value, _ := attributes.Value(name)
-		newValues[name] = value
-	}
-
-	for name := range oldValues {
-		if _, ok := newValues[name]; ok {
-			continue
-		}
-		if _, err := tx.Exec(ctx, deleteAttributeSQL, resourceID, name.String()); err != nil {
-			return fmt.Errorf(updatingAttributesErrorFormat, urn, fmt.Errorf("deleting attribute %s: %w", name, err))
-		}
-	}
-
-	for name, value := range newValues {
 		old, ok := oldValues[name]
 		if ok && old.Equal(value) {
 			continue
@@ -154,8 +156,13 @@ func (r *ResourceAttributesRepository) Update(ctx context.Context, urn domain.Re
 		if err != nil {
 			return fmt.Errorf(updatingAttributesErrorFormat, urn, fmt.Errorf("marshaling attribute %s: %v", name, err))
 		}
-		if _, err := tx.Exec(ctx, upsertAttributeSQL, resourceID, name.String(), value.Kind().String(), string(data)); err != nil {
-			return fmt.Errorf(updatingAttributesErrorFormat, urn, fmt.Errorf("upserting attribute %s: %w", name, err))
+		changedNames = append(changedNames, name.String())
+		changedKinds = append(changedKinds, value.Kind().String())
+		changedValues = append(changedValues, string(data))
+	}
+	if len(changedNames) > 0 {
+		if _, err := tx.Exec(ctx, upsertAttributesSQL, resourceID, changedNames, changedKinds, changedValues); err != nil {
+			return fmt.Errorf(updatingAttributesErrorFormat, urn, fmt.Errorf("upserting attributes: %w", err))
 		}
 	}
 

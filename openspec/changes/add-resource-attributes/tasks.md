@@ -73,7 +73,7 @@ the what-and-why comment and `// Setup`, `// SUT`, `// Assert` sections. Commit 
 Groups 1–4 were implemented before the specs dropped every limit on attributes and added the
 surrogate rule; this group brings the code and its tests in line with the revised specs and design.
 
-- [ ] 5.1 Values and parsing (design D2, D3): remove `maxSetElements`, `maxRecordDepth`,
+- [x] 5.1 Values and parsing (design D2, D3): remove `maxSetElements`, `maxRecordDepth`,
   `maxValueBytes`, their checks and their tests ("Set of more than 100 elements is rejected",
   "Record nested too deep is rejected", the "Attribute value size" scenarios); in
   `ParseAttributeValue` reject an unpaired UTF-16 surrogate escape and reject at once a set
@@ -84,16 +84,16 @@ surrogate rule; this group brings the code and its tests in line with the revise
   returns a copy so that it compares with a value built independently and fails if the internal
   slice is returned; add the what-and-why comment above
   `TestAttributeValue_ScalarsWithinTheRulesAreAccepted`; `make check` passes
-- [ ] 5.2 Aggregate (design D4): remove `maxAttributesPerResource`, `ErrTooManyAttributes` and the
+- [x] 5.2 Aggregate (design D4): remove `maxAttributesPerResource`, `ErrTooManyAttributes` and the
   count checks in `Apply` and `NewResourceAttributes`, with their tests ("Too many attributes are
   rejected and nothing changes", "Setting and removing in one set of changes counts the result",
   more than 100 values rejected, the "too many attributes" row of "Errors are not mixed"); verify
   with a unit test for "Changing many attributes at once"; `make check` passes
-- [ ] 5.3 Adapter (design D7): lock the resource with `FOR NO KEY UPDATE`; replace the
+- [x] 5.3 Adapter (design D7): lock the resource with `FOR NO KEY UPDATE`; replace the
   per-attribute delete and upsert loops with `deleteAttributesSQL` and `upsertAttributesSQL`,
   skipping a statement whose arrays would be empty; `go vet -tags servicetest ./service-tests/...
   ./internal/authz/infra/...` passes; `make check` passes
-- [ ] 5.4 Adapter tests (design D8): in `resource_attributes_repository_db_test.go` add "Several
+- [x] 5.4 Adapter tests (design D8): in `resource_attributes_repository_db_test.go` add "Several
   attributes change at once" and "Removing an attribute" on a stored resource (overwrite, remove,
   and both in one call, read back with `Get`), "Changing many attributes at once" (1000 names), and
   a database failure after the delete statement (a temporary trigger rejects the upsert) leaving the
@@ -103,7 +103,7 @@ surrogate rule; this group brings the code and its tests in line with the revise
   `resource_attributes_schema_db_test.go` make the four "Database refuses …" tests check SQLSTATE
   and constraint name with `errors.As` to `*pgconn.PgError`; `go vet -tags servicetest
   ./service-tests/... ./internal/authz/infra/...` passes; `make check` passes
-- [ ] 5.5 Run `make check`, `make service-test`, then `git fetch` and `make check-branch-name`; all
+- [x] 5.5 Run `make check`, `make service-test`, then `git fetch` and `make check-branch-name`; all
   pass. Check that every scenario in `specs/resource-attributes/spec.md` has a test named after it,
   that no test refers to a removed scenario, that `internal/authz/domain` imports only standard
   library packages, and that `go.mod` gained no dependency

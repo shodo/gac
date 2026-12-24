@@ -114,58 +114,19 @@ func TestResourceAttributes_RemovingAnAttribute(t *testing.T) {
 	}
 }
 
-func manyAttributes(t *testing.T, urn domain.ResourceURN, count int) *domain.ResourceAttributes {
-	t.Helper()
-	values := make(map[domain.AttributeName]domain.AttributeValue, count)
-	for i := range count {
-		values[mustAttributeName(t, fmt.Sprintf("attribute%d", i))] = mustStringValue(t, "value")
-	}
-	return mustResourceAttributes(t, urn, values)
-}
-
-// TestResourceAttributes_TooManyAttributesAreRejectedAndNothingChanges verifies applying changes
-// that would exceed the 100-attribute limit fails with "too many attributes" and leaves the current
-// attributes untouched.
-func TestResourceAttributes_TooManyAttributesAreRejectedAndNothingChanges(t *testing.T) {
+// TestResourceAttributes_ChangingManyAttributesAtOnce verifies a resource has no attribute limit,
+// so changes setting 1000 distinct names are all applied.
+func TestResourceAttributes_ChangingManyAttributesAtOnce(t *testing.T) {
 	// Setup
 	urn := mustURN(t, "acme", "document", "42")
-	attributes := manyAttributes(t, urn, 99)
-	before := attributeMap(attributes)
-	changes := mustAttributeChanges(t,
-		domain.SetAttribute(mustAttributeName(t, "extra1"), mustStringValue(t, "x")),
-		domain.SetAttribute(mustAttributeName(t, "extra2"), mustStringValue(t, "y")),
-	)
-
-	// SUT
-	err := attributes.Apply(changes)
-
-	// Assert
-	if !errors.Is(err, domain.ErrTooManyAttributes) {
-		t.Fatalf("Apply error = %v, want ErrTooManyAttributes", err)
+	attributes := mustResourceAttributes(t, urn, map[domain.AttributeName]domain.AttributeValue{})
+	names := make([]domain.AttributeName, 1000)
+	rawChanges := make([]domain.AttributeChange, 1000)
+	for i := range names {
+		names[i] = mustAttributeName(t, fmt.Sprintf("attribute%d", i))
+		rawChanges[i] = domain.SetAttribute(names[i], mustStringValue(t, "value"))
 	}
-	after := attributeMap(attributes)
-	if len(after) != 99 {
-		t.Errorf("attributes count = %d, want 99", len(after))
-	}
-	for name, value := range before {
-		if after[name] != value {
-			t.Errorf("attribute %s changed from %q to %q", name, value, after[name])
-		}
-	}
-}
-
-// TestResourceAttributes_SettingAndRemovingCountsTheResult verifies the limit is checked on the
-// resulting set, so removing one and adding one at the limit succeeds.
-func TestResourceAttributes_SettingAndRemovingCountsTheResult(t *testing.T) {
-	// Setup
-	urn := mustURN(t, "acme", "document", "42")
-	attributes := manyAttributes(t, urn, 100)
-	removed := mustAttributeName(t, "attribute0")
-	added := mustAttributeName(t, "replacement")
-	changes := mustAttributeChanges(t,
-		domain.RemoveAttribute(removed),
-		domain.SetAttribute(added, mustStringValue(t, "new")),
-	)
+	changes := mustAttributeChanges(t, rawChanges...)
 
 	// SUT
 	err := attributes.Apply(changes)
@@ -174,14 +135,13 @@ func TestResourceAttributes_SettingAndRemovingCountsTheResult(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	if got := len(attributes.Names()); got != 100 {
-		t.Errorf("attributes count = %d, want 100", got)
+	if got := len(attributes.Names()); got != 1000 {
+		t.Fatalf("attributes count = %d, want 1000", got)
 	}
-	if _, ok := attributes.Value(removed); ok {
-		t.Errorf("removed attribute %q is still present", removed)
-	}
-	if _, ok := attributes.Value(added); !ok {
-		t.Errorf("added attribute %q is missing", added)
+	for _, name := range names {
+		if _, ok := attributes.Value(name); !ok {
+			t.Fatalf("attribute %q is missing", name)
+		}
 	}
 }
 
@@ -295,25 +255,6 @@ func TestNewResourceAttributes_ZeroValueIsRejected(t *testing.T) {
 	}
 }
 
-// TestNewResourceAttributes_MoreThan100ValuesIsRejected verifies a loaded aggregate cannot exceed
-// the per-resource attribute limit.
-func TestNewResourceAttributes_MoreThan100ValuesIsRejected(t *testing.T) {
-	// Setup
-	urn := mustURN(t, "acme", "document", "42")
-	values := make(map[domain.AttributeName]domain.AttributeValue, 101)
-	for i := range 101 {
-		values[mustAttributeName(t, fmt.Sprintf("attribute%d", i))] = mustStringValue(t, "value")
-	}
-
-	// SUT
-	_, err := domain.NewResourceAttributes(urn, values)
-
-	// Assert
-	if !errors.Is(err, domain.ErrTooManyAttributes) {
-		t.Fatalf("NewResourceAttributes error = %v, want ErrTooManyAttributes", err)
-	}
-}
-
 // TestResourceAttributes_ApplyRejectsAZeroValue verifies a zero value written as a literal is
 // refused by Apply with "invalid attribute value" and leaves the aggregate unchanged.
 func TestResourceAttributes_ApplyRejectsAZeroValue(t *testing.T) {
@@ -369,11 +310,9 @@ func TestResourceAttributes_NamesAreSorted(t *testing.T) {
 }
 
 // TestResourceAttributes_ErrorsAreNotMixed verifies each failing attribute operation matches its
-// own error kind and none of the other four, so callers can map one outcome per failure.
+// own error kind and none of the other sentinels, so callers can map one outcome per failure.
 func TestResourceAttributes_ErrorsAreNotMixed(t *testing.T) {
 	// Setup
-	urn := mustURN(t, "acme", "document", "42")
-	full := manyAttributes(t, urn, 100)
 	sentinels := []struct {
 		name string
 		err  error
@@ -382,7 +321,6 @@ func TestResourceAttributes_ErrorsAreNotMixed(t *testing.T) {
 		{"resource not found", domain.ErrResourceNotFound},
 		{"invalid attribute name", domain.ErrInvalidAttributeName},
 		{"invalid attribute value", domain.ErrInvalidAttributeValue},
-		{"too many attributes", domain.ErrTooManyAttributes},
 	}
 	cases := []struct {
 		name string
@@ -404,19 +342,6 @@ func TestResourceAttributes_ErrorsAreNotMixed(t *testing.T) {
 				return err
 			},
 			want: domain.ErrInvalidAttributeValue,
-		},
-		{
-			name: "set a 101st attribute",
-			run: func() error {
-				changes, err := domain.NewAttributeChanges(
-					domain.SetAttribute(mustAttributeName(t, "extra"), mustStringValue(t, "x")),
-				)
-				if err != nil {
-					return err
-				}
-				return full.Apply(changes)
-			},
-			want: domain.ErrTooManyAttributes,
 		},
 	}
 	for _, tc := range cases {

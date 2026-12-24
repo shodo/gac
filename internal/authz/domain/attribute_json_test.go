@@ -3,6 +3,7 @@ package domain_test
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/shodo/gac/internal/authz/domain"
@@ -124,6 +125,82 @@ func TestParseAttributeValue_MalformedJSONIsRejected(t *testing.T) {
 				t.Fatalf("ParseAttributeValue(%q) error = %v, want ErrInvalidAttributeValue", text, err)
 			}
 		})
+	}
+}
+
+// TestParseAttributeValue_UnpairedSurrogateEscapeIsRejected verifies lone UTF-16 surrogate escapes
+// are refused instead of being replaced with U+FFFD, while valid pairs and U+FFFD are accepted.
+func TestParseAttributeValue_UnpairedSurrogateEscapeIsRejected(t *testing.T) {
+	cases := []struct {
+		name    string
+		text    string
+		wantErr bool
+		want    string
+	}{
+		{"lone high surrogate", `"\ud800"`, true, ""},
+		{"lone low surrogate", `"\udc00"`, true, ""},
+		{"high surrogate followed by text", `"\ud800x"`, true, ""},
+		{"surrogate pair", `"\ud83d\ude00"`, false, "😀"},
+		{"replacement character escape", `"\ufffd"`, false, "\ufffd"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Setup
+			data := []byte(tc.text)
+
+			// SUT
+			value, err := domain.ParseAttributeValue(data)
+
+			// Assert
+			if tc.wantErr {
+				if !errors.Is(err, domain.ErrInvalidAttributeValue) {
+					t.Fatalf("ParseAttributeValue(%s) error = %v, want ErrInvalidAttributeValue", tc.text, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseAttributeValue(%s): %v", tc.text, err)
+			}
+			if value.Kind() != domain.KindString {
+				t.Fatalf("Kind() = %v, want string", value.Kind())
+			}
+			if text, ok := value.Text(); !ok || text != tc.want {
+				t.Errorf("Text() = %q, %v; want %q, true", text, ok, tc.want)
+			}
+		})
+	}
+}
+
+// TestParseAttributeValue_InvalidRecordFieldNameIsInvalidValue verifies a record field name that
+// breaks the attribute name rules fails as an invalid attribute value, not as an invalid name.
+func TestParseAttributeValue_InvalidRecordFieldNameIsInvalidValue(t *testing.T) {
+	// Setup
+	data := []byte(`{"cost-center":"x"}`)
+
+	// SUT
+	_, err := domain.ParseAttributeValue(data)
+
+	// Assert
+	if !errors.Is(err, domain.ErrInvalidAttributeValue) {
+		t.Fatalf("ParseAttributeValue error = %v, want ErrInvalidAttributeValue", err)
+	}
+	if errors.Is(err, domain.ErrInvalidAttributeName) {
+		t.Errorf("ParseAttributeValue error = %v, must not match ErrInvalidAttributeName", err)
+	}
+}
+
+// TestParseAttributeValue_DeeplyNestedSetIsRejected verifies a set element that starts with `[` is
+// rejected at once without recursing, so deeply nested arrays cannot exhaust the stack.
+func TestParseAttributeValue_DeeplyNestedSetIsRejected(t *testing.T) {
+	// Setup
+	data := []byte(strings.Repeat("[", 100000))
+
+	// SUT
+	_, err := domain.ParseAttributeValue(data)
+
+	// Assert
+	if !errors.Is(err, domain.ErrInvalidAttributeValue) {
+		t.Fatalf("ParseAttributeValue error = %v, want ErrInvalidAttributeValue", err)
 	}
 }
 

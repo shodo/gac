@@ -4,8 +4,10 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -27,9 +29,24 @@ func insertTestResourceReturningID(t *testing.T, ctx context.Context, pool *pgxp
 	return id
 }
 
-// TestDatabaseRefusesAnInvalidAttributeName verifies the database enforces the attribute name rules
-// even for writes that bypass the domain, so every stored row has a loadable name.
-func TestDatabaseRefusesAnInvalidAttributeName(t *testing.T) {
+func assertDatabaseRefused(t *testing.T, err error, code, constraint string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("database accepted the write")
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		t.Fatalf("error = %v, want *pgconn.PgError", err)
+	}
+	if pgErr.Code != code || pgErr.ConstraintName != constraint {
+		t.Errorf("error code = %s, constraint = %s; want %s, %s",
+			pgErr.Code, pgErr.ConstraintName, code, constraint)
+	}
+}
+
+// TestDatabaseRefusesAnInvalidName verifies the database enforces the attribute name rules even
+// for writes that bypass the domain, so every stored row has a loadable name.
+func TestDatabaseRefusesAnInvalidName(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name string
@@ -49,9 +66,7 @@ func TestDatabaseRefusesAnInvalidAttributeName(t *testing.T) {
 			_, err := pool.Exec(ctx, insertTestAttributeSQL, resourceID, tc.attr, "string", `"x"`)
 
 			// Assert
-			if err == nil {
-				t.Fatal("database accepted an invalid attribute name")
-			}
+			assertDatabaseRefused(t, err, "23514", "resource_attributes_name_valid")
 		})
 	}
 }
@@ -68,14 +83,12 @@ func TestDatabaseRefusesAKindThatDoesNotMatchTheValue(t *testing.T) {
 	_, err := pool.Exec(ctx, insertTestAttributeSQL, resourceID, "team", "long", `"42"`)
 
 	// Assert
-	if err == nil {
-		t.Fatal("database accepted a kind that does not match the JSON value")
-	}
+	assertDatabaseRefused(t, err, "23514", "resource_attributes_kind_matches_value")
 }
 
-// TestDatabaseRefusesADuplicateAttributeName verifies a resource cannot have two rows with the
-// same attribute name written directly to the database.
-func TestDatabaseRefusesADuplicateAttributeName(t *testing.T) {
+// TestDatabaseRefusesADuplicateName verifies a resource cannot have two rows with the same
+// attribute name written directly to the database.
+func TestDatabaseRefusesADuplicateName(t *testing.T) {
 	// Setup
 	ctx := testContext(t)
 	pool := newDatabase(t)
@@ -88,9 +101,7 @@ func TestDatabaseRefusesADuplicateAttributeName(t *testing.T) {
 	_, err := pool.Exec(ctx, insertTestAttributeSQL, resourceID, "team", "string", `"B"`)
 
 	// Assert
-	if err == nil {
-		t.Fatal("database accepted a duplicate attribute name")
-	}
+	assertDatabaseRefused(t, err, "23505", "resource_attributes_name_key")
 }
 
 // TestDatabaseRefusesAnAttributeWithoutAResource verifies the foreign key refuses an attribute row
@@ -108,7 +119,5 @@ func TestDatabaseRefusesAnAttributeWithoutAResource(t *testing.T) {
 	_, err := pool.Exec(ctx, insertTestAttributeSQL, missingResourceID, "team", "string", `"A"`)
 
 	// Assert
-	if err == nil {
-		t.Fatal("database accepted an attribute without a stored resource")
-	}
+	assertDatabaseRefused(t, err, "23503", "resource_attributes_resource_fkey")
 }
