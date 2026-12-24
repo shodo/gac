@@ -1,4 +1,4 @@
-// Chooses the passes of a review from the files the pull request changes, for factory-review.yml.
+// Chooses the passes of a review from the files the pull request changes, for factory-round.yml.
 //
 // Usage: gh api --paginate repos/<repo>/pulls/<n>/files -q '.[].filename' | node review-passes.mjs
 //

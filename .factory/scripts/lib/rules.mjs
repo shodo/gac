@@ -1,5 +1,5 @@
 // The factory's rules about what the implementer may change: one place for both jobs of
-// factory-implement.yml and for their tests.
+// factory-round.yml and for their tests.
 
 // A change name: lowercase letters and digits, single hyphens between them. It names the branch
 // (change/<name>) and the directory openspec/changes/<name>/, so it is checked before it is used

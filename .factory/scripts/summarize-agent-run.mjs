@@ -1,12 +1,12 @@
-// Summarizes the implementer's run from OpenCode's JSON events, for people and for the report job.
+// Summarizes the implementer's run from OpenCode's JSON events, for people and for the conclude job.
 //
 // Usage: SECRET=<key> node summarize-agent-run.mjs <events.jsonl> <report-dir>
 //
 // Writes:
 //   - the job summary ($GITHUB_STEP_SUMMARY): tools used, errors, tokens and cost, and the end of
 //     the agent's text;
-//   - <report-dir>/final-report.txt and stats.json, uploaded for the report job, which comments
-//     the outcome on the pull request: the agent's last message, its step count and its cost.
+//   - <report-dir>/final-report.txt and stats.json, uploaded for the conclude job, which puts
+//     the agent's last message, its step count and its cost in the round's state.
 //
 // The agent has the API key, so its raw events are never printed, and its text is never written
 // to the log, where a line such as ::error:: would be read as a workflow command. Its text is
@@ -46,7 +46,7 @@ export function parseEvents(jsonl) {
 
 const num = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
 
-// What the job summary and the report job need, from the events.
+// What the job summary and the conclude job need, from the events.
 export function summarize(events) {
   const finishes = events.filter((e) => e.type === 'step_finish').map((e) => e.part ?? {});
   const tools = new Map();
@@ -220,7 +220,7 @@ export function renderSummary({ change, model, summary, key, times = summarizeTi
   ].join('\n');
 }
 
-// The files for the report job.
+// The files for the conclude job.
 export function reportFiles({ summary, key, change = '' }) {
   return {
     'final-report.txt': safeText(summary.lastText, key, [change]),
@@ -236,7 +236,7 @@ function main() {
   }
   const env = process.env;
   const key = env.SECRET ?? '';
-  // No events file: the agent never started. The report job then reports 0 steps.
+  // No events file: the agent never started. The run then reports 0 steps.
   const events = existsSync(eventsFile) ? parseEvents(readFileSync(eventsFile, 'utf8')) : [];
   const summary = summarize(events);
   const times = summarizeTimes(events);

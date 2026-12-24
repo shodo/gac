@@ -1,4 +1,4 @@
-// OpenCode permissions for the reviewer. factory-review.yml copies this file to the global
+// OpenCode permissions for the reviewer. factory-round.yml copies this file to the global
 // OpenCode config directory, read-only, before the agent runs; it is never committed there.
 //
 // Allowlist, like the implementer's (see implementer.jsonc for why a denylist is not enough), but

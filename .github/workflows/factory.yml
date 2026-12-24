@@ -1,0 +1,329 @@
+# A factory run on one OpenSpec change: rounds of implementer and review, then one review on the
+# pull request with what is still open, and a label that says who acts next.
+#
+# It starts when a person adds the factory:ready label to a change/<name> pull request (both steps,
+# DEFAULT_ROUNDS rounds), or by hand from the Actions page, where the rounds and the steps can be
+# chosen: only the implementer, or only the review (one round each).
+#
+#   setup    Finds the change and its pull request, validates the change name (a fork's pull
+#            request or a branch that is not change/<name> stops here), and plans the rounds.
+#
+#   round_N  One round (factory-round.yml): the implementer, then the review. Round 1 implements
+#            the open tasks and reviews the whole change; each later round fixes the blocking
+#            findings for the implementer and the failed checks of the round before, and reviews
+#            only those fixes. A round runs only when the one before ended with work the
+#            implementer can do (implement) and the run has rounds left: a round with nothing
+#            blocking (complete), or with only findings for a person, a blocked implementer or an
+#            incomplete review (needs-human), ends the run early.
+#
+#   finish   Posts one review with what is still open after the last round, or a comment naming
+#            the job that failed, and sets factory:complete or factory:needs-human
+#            (finish-run.mjs). It resolves the threads of the factory's earlier reviews first.
+#            Runs no code of the branch. Labels and the review use GITHUB_TOKEN, whose events start
+#            no workflow.
+#
+# The trigger is pull_request_target, not pull_request: GitHub then runs this file, and the round
+# workflow it calls, as they are on main, so the workflows, scripts and prompts never come from the
+# change branch, even when the branch changes them. Only people with write access can add a label.
+# It relies on the Actions policy that allows pull_request_target for this file and lets only the
+# owner start it.
+name: Factory
+# The title in the list of runs: by default a pull request event shows the pull request's title,
+# which does not say what the run does. Runs started by another label only skip.
+run-name: ${{ github.event_name == 'pull_request_target' && github.event.label.name != 'factory:ready' && format('skip, label {0}', github.event.label.name) || format('factory {0}', github.event.pull_request.head.ref || format('change/{0}', inputs.change)) }}
+
+on:
+  pull_request_target:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      change:
+        description: OpenSpec change name (the directory in openspec/changes/, branch change/<name>)
+        required: true
+        type: string
+      rounds:
+        description: Rounds of implementer and review (only with both steps)
+        required: true
+        type: choice
+        options: ['1', '2', '3', '4', '5']
+        default: '2'
+      implement:
+        description: Run the implementer
+        required: true
+        type: boolean
+        default: true
+      review:
+        description: Run the review
+        required: true
+        type: boolean
+        default: true
+      model:
+        description: OpenCode model id (provider/model); empty for the FACTORY_IMPLEMENTER_MODEL variable
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# One run at a time per change branch, shared with factory-archive.yml. Other labels start this
+# workflow too and only skip setup: they get a group of their own, or they would replace a run
+# waiting in the queue.
+concurrency:
+  group: ${{ github.event_name == 'pull_request_target' && github.event.label.name != 'factory:ready' && format('factory-ignored-{0}', github.run_id) || format('factory-{0}', github.event.pull_request.head.ref || format('change/{0}', inputs.change)) }}
+  cancel-in-progress: false
+
+env:
+  # The rounds of a run started by the label. The round jobs below go up to 5.
+  DEFAULT_ROUNDS: 2
+  # Workflow inputs: passed as data, never interpolated into scripts.
+  MODEL: ${{ inputs.model || vars.FACTORY_IMPLEMENTER_MODEL }}
+
+jobs:
+  setup:
+    # Manual runs, and the factory:ready label. Every other label skips the whole run.
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'factory:ready'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      change: ${{ steps.name.outputs.change }}
+      branch: ${{ steps.name.outputs.branch }}
+      pr: ${{ steps.plan.outputs.pr }}
+      rounds: ${{ steps.plan.outputs.rounds }}
+      implement: ${{ steps.plan.outputs.implement }}
+      review: ${{ steps.plan.outputs.review }}
+      model: ${{ steps.plan.outputs.model }}
+    steps:
+      - name: Checkout the factory scripts
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .factory/scripts
+
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Find and validate the change
+        id: name
+        env:
+          EVENT: ${{ github.event_name }}
+          CHANGE: ${{ inputs.change }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+          NEEDS_MODEL: 'true'
+        run: node .factory/scripts/check-change-name.mjs
+
+      # The label runs both steps for DEFAULT_ROUNDS rounds. A manual run finds the change's open
+      # pull request, and makes one round when it runs only one of the two steps.
+      - name: Find the pull request and plan the rounds
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.name.outputs.branch }}
+          LABELED_PR: ${{ github.event.pull_request.number }}
+          ROUNDS_INPUT: ${{ inputs.rounds }}
+          IMPLEMENT_INPUT: ${{ inputs.implement }}
+          REVIEW_INPUT: ${{ inputs.review }}
+        run: |
+          if [ "$EVENT" = pull_request_target ]; then
+            pr="$LABELED_PR" rounds="$DEFAULT_ROUNDS" implement=true review=true
+          else
+            pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$BRANCH" -q '.[0].number // empty')"
+            rounds="$ROUNDS_INPUT" implement="$IMPLEMENT_INPUT" review="$REVIEW_INPUT"
+          fi
+          if ! [[ "$pr" =~ ^[0-9]+$ ]]; then echo "::error::no open pull request for $BRANCH"; exit 1; fi
+          if ! [[ "$rounds" =~ ^[1-5]$ ]]; then echo "::error::rounds must be 1 to 5"; exit 1; fi
+          if [ "$implement" != true ] && [ "$review" != true ]; then echo "::error::nothing to run: choose the implementer, the review or both"; exit 1; fi
+          if [ "$implement" != true ] || [ "$review" != true ]; then rounds=1; fi
+          {
+            echo "pr=$pr"
+            echo "rounds=$rounds"
+            echo "implement=$implement"
+            echo "review=$review"
+            echo "model=$MODEL"
+          } >> "$GITHUB_OUTPUT"
+          echo "pull request #$pr: $rounds round(s), implement $implement, review $review"
+
+  round_1:
+    name: round 1
+    needs: setup
+    uses: ./.github/workflows/factory-round.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    secrets: inherit
+    with:
+      round: 1
+      previous_round: 0
+      change: ${{ needs.setup.outputs.change }}
+      branch: ${{ needs.setup.outputs.branch }}
+      pr: ${{ fromJSON(needs.setup.outputs.pr) }}
+      model: ${{ needs.setup.outputs.model }}
+      implement: ${{ needs.setup.outputs.implement == 'true' }}
+      review: ${{ needs.setup.outputs.review == 'true' }}
+
+  round_2:
+    name: round 2
+    needs: [setup, round_1]
+    if: needs.round_1.outputs.next == 'implement' && fromJSON(needs.setup.outputs.rounds) >= 2
+    uses: ./.github/workflows/factory-round.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    secrets: inherit
+    with:
+      round: 2
+      previous_round: 1
+      change: ${{ needs.setup.outputs.change }}
+      branch: ${{ needs.setup.outputs.branch }}
+      pr: ${{ fromJSON(needs.setup.outputs.pr) }}
+      model: ${{ needs.setup.outputs.model }}
+      implement: true
+      review: true
+
+  round_3:
+    name: round 3
+    needs: [setup, round_2]
+    if: needs.round_2.outputs.next == 'implement' && fromJSON(needs.setup.outputs.rounds) >= 3
+    uses: ./.github/workflows/factory-round.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    secrets: inherit
+    with:
+      round: 3
+      previous_round: 2
+      change: ${{ needs.setup.outputs.change }}
+      branch: ${{ needs.setup.outputs.branch }}
+      pr: ${{ fromJSON(needs.setup.outputs.pr) }}
+      model: ${{ needs.setup.outputs.model }}
+      implement: true
+      review: true
+
+  round_4:
+    name: round 4
+    needs: [setup, round_3]
+    if: needs.round_3.outputs.next == 'implement' && fromJSON(needs.setup.outputs.rounds) >= 4
+    uses: ./.github/workflows/factory-round.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    secrets: inherit
+    with:
+      round: 4
+      previous_round: 3
+      change: ${{ needs.setup.outputs.change }}
+      branch: ${{ needs.setup.outputs.branch }}
+      pr: ${{ fromJSON(needs.setup.outputs.pr) }}
+      model: ${{ needs.setup.outputs.model }}
+      implement: true
+      review: true
+
+  round_5:
+    name: round 5
+    needs: [setup, round_4]
+    if: needs.round_4.outputs.next == 'implement' && fromJSON(needs.setup.outputs.rounds) >= 5
+    uses: ./.github/workflows/factory-round.yml
+    permissions:
+      contents: read
+      pull-requests: read
+    secrets: inherit
+    with:
+      round: 5
+      previous_round: 4
+      change: ${{ needs.setup.outputs.change }}
+      branch: ${{ needs.setup.outputs.branch }}
+      pr: ${{ fromJSON(needs.setup.outputs.pr) }}
+      model: ${{ needs.setup.outputs.model }}
+      implement: true
+      review: true
+
+  # Always, once the change is known: also when a round failed or the run was cancelled.
+  finish:
+    needs: [setup, round_1, round_2, round_3, round_4, round_5]
+    if: ${{ always() && needs.setup.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # The jobs of the run, to name the one that failed.
+      actions: read
+      # The review, its threads and the labels, with GITHUB_TOKEN: GitHub starts no workflow for
+      # their events.
+      pull-requests: write
+    env:
+      BRANCH: ${{ needs.setup.outputs.branch }}
+      R1_RESULT: ${{ needs.round_1.result }}
+      R2_RESULT: ${{ needs.round_2.result }}
+      R3_RESULT: ${{ needs.round_3.result }}
+      R4_RESULT: ${{ needs.round_4.result }}
+      R5_RESULT: ${{ needs.round_5.result }}
+      R1_NEXT: ${{ needs.round_1.outputs.next }}
+      R2_NEXT: ${{ needs.round_2.outputs.next }}
+      R3_NEXT: ${{ needs.round_3.outputs.next }}
+      R4_NEXT: ${{ needs.round_4.outputs.next }}
+      R5_NEXT: ${{ needs.round_5.outputs.next }}
+    steps:
+      # A round concluded when it has an output, which it hands over only after uploading its
+      # state (factory-round.yml): the last one is the state to report. The first round that
+      # failed or was cancelled makes the run fail.
+      - name: Find the last round
+        id: last
+        run: |
+          last=0 failed=""
+          for n in 1 2 3 4 5; do
+            result_var="R${n}_RESULT" next_var="R${n}_NEXT"
+            case "${!next_var}" in implement|complete|needs-human) last=$n ;; esac
+            if [ -z "$failed" ] && { [ "${!result_var}" = failure ] || [ "${!result_var}" = cancelled ]; }; then failed=$n; fi
+          done
+          echo "last=$last" >> "$GITHUB_OUTPUT"
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+          echo "last round concluded: $last; first round failed: ${failed:-none}"
+
+      - name: Fresh checkout of change/<name>
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRANCH }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Take the factory scripts from main
+        run: |
+          mkdir -p "$RUNNER_TEMP/factory"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$RUNNER_TEMP/factory"
+
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Download the last round's state
+        if: steps.last.outputs.last != '0'
+        uses: actions/download-artifact@v8
+        with:
+          name: factory-state-r${{ steps.last.outputs.last }}
+          path: ${{ runner.temp }}/state
+
+      - name: Post the outcome
+        env:
+          PR: ${{ needs.setup.outputs.pr }}
+          CHANGE: ${{ needs.setup.outputs.change }}
+          MODEL: ${{ needs.setup.outputs.model }}
+          ROUNDS: ${{ needs.setup.outputs.rounds }}
+          LAST_ROUND: ${{ steps.last.outputs.last }}
+          FAILED_ROUND: ${{ steps.last.outputs.failed }}
+          STATE_DIR: ${{ runner.temp }}/state
+          SECRET: ${{ secrets.OPENCODE_API_KEY }}
+          TOKEN: ${{ github.token }}
+        run: node "$RUNNER_TEMP/factory/.factory/scripts/finish-run.mjs"

@@ -1,0 +1,131 @@
+// Tests for conclude-round.mjs and lib/implementer.mjs. Run with: node --test '.factory/scripts/*.test.mjs'
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { decideNext, carriedFindings, concludeRound, fixInput } from './conclude-round.mjs';
+import { parseStatus, countOpenTasks, readAgentReport } from './lib/implementer.mjs';
+
+const C1 = '1'.repeat(40);
+const C2 = '2'.repeat(40);
+const DONE = { status: 'DONE', steps: 10, cost: 0.05, report: 'STATUS: DONE' };
+const bug = (extra = {}) => ({ category: 'bug', severity: 'blocking', title: 't', requirement: '', problem: 'p', fix: 'f', pass: 'code', ...extra });
+const design = (extra = {}) => bug({ category: 'design', pass: 'spec', ...extra });
+const minor = (extra = {}) => bug({ severity: 'minor', ...extra });
+// A review outcome as concludeReview returns it.
+const outcome = (findings = [], extra = {}) => ({
+  verdict: findings.some((f) => f.severity !== 'minor') ? 'request_changes' : 'approve',
+  checks: [], findings, rejected: [], duplicates: 0, failed: [], unexplained: 0, missing: 0,
+  passes: [{ pass: 'code', steps: 3, cost: 0.1, findings: findings.length, error: null, summary: 's', unread: [] }],
+  verification: { steps: 2, cost: 0.05, error: null },
+  ...extra,
+});
+const next = (extra) => decideNext({ implement: true, review: true, implementer: DONE, openTasks: 0, outcome: outcome(), findings: [], ...extra });
+
+// The loop goes on only while the implementer has something to fix, and stops for a person.
+test('decideNext asks for another round only for work the implementer can do', () => {
+  // SUT and Assert
+  assert.equal(next({}), 'complete');
+  assert.equal(next({ findings: [minor()] }), 'complete');
+  assert.equal(next({ findings: [bug()] }), 'implement');
+  assert.equal(next({ findings: [design()] }), 'needs-human');
+  assert.equal(next({ findings: [design(), bug()] }), 'implement');
+  assert.equal(next({ outcome: outcome([], { failed: [{ name: 'service-test' }] }) }), 'implement');
+  assert.equal(next({ openTasks: 2 }), 'implement');
+  assert.equal(next({ outcome: outcome([], { unexplained: 1, verdict: 'request_changes' }) }), 'needs-human');
+});
+
+test('decideNext stops for a person when the implementer did not finish or nothing was reviewed', () => {
+  // SUT and Assert
+  assert.equal(next({ implementer: { ...DONE, status: 'BLOCKED' }, findings: [bug()] }), 'needs-human');
+  assert.equal(next({ implementer: null }), 'needs-human');
+  assert.equal(next({ review: false, outcome: null }), 'needs-human');
+  assert.equal(next({ outcome: outcome([], { verdict: null, missing: 1 }) }), 'needs-human');
+  // A review-only round does not look at the implementer.
+  assert.equal(next({ implement: false, implementer: null }), 'complete');
+});
+
+// The fixes pass sees only the findings the implementer was asked to fix: the others must not get
+// lost between rounds.
+test('carriedFindings keeps the findings the implementer was not asked to fix', () => {
+  // Setup
+  const previous = { findings: [bug({ problem: 'a' }), design({ problem: 'b' }), minor({ problem: 'c' })] };
+  // SUT
+  const carried = carriedFindings(previous);
+  // Assert
+  assert.deepEqual(carried.map((f) => f.problem), ['b', 'c']);
+  assert.deepEqual(carriedFindings(null), []);
+});
+
+test('concludeRound carries the earlier findings for a person and records each round', () => {
+  // Setup
+  const first = concludeRound({
+    round: 1, implement: true, review: true, commit: C1, base: 'b', implementer: DONE, openTasks: 0,
+    outcome: outcome([bug({ problem: 'fixed later' }), design({ problem: 'decide' })]), previous: null,
+  });
+  // SUT
+  const second = concludeRound({
+    round: 2, implement: true, review: true, commit: C2, base: 'b', implementer: DONE, openTasks: 0,
+    outcome: outcome([]), previous: first,
+  });
+  // Assert
+  assert.equal(first.next, 'implement');
+  assert.equal(second.next, 'needs-human');
+  assert.deepEqual(second.findings.map((f) => [f.problem, f.round]), [['decide', 1]]);
+  assert.deepEqual(second.history.map((h) => [h.round, h.commit, h.review.forImplementer, h.review.forYou]), [[1, C1, 1, 1], [2, C2, 0, 1]]);
+  assert.ok(Math.abs(second.history[0].review.cost - 0.15) < 1e-9);
+});
+
+test('concludeRound without a review records no verdict and asks for a person', () => {
+  // SUT
+  const state = concludeRound({ round: 1, implement: true, review: false, commit: C1, base: 'b', implementer: DONE, openTasks: 0, outcome: null, previous: null });
+  // Assert
+  assert.equal(state.next, 'needs-human');
+  assert.equal(state.verdict, null);
+  assert.equal(state.history[0].review, null);
+});
+
+// The implementer gets only the blocking findings it can fix, and the failed checks.
+test('fixInput gives the implementer its blocking findings and the failed checks', () => {
+  // Setup
+  const state = {
+    findings: [design(), minor(), bug({ path: 'a.go', line: 3, problem: 'x' }), bug({ problem: 'y' })],
+    failed: [{ name: 'service-test', exit: 1, log: '--- FAIL' }],
+    openTasks: 1,
+  };
+  // SUT
+  const input = fixInput(state);
+  // Assert
+  assert.deepEqual(input.findings.map((f) => [f.id, f.problem, f.path ?? null, f.line ?? null]), [[1, 'x', 'a.go', 3], [2, 'y', null, null]]);
+  assert.deepEqual(input.failed_checks, [{ name: 'service-test', log: '--- FAIL' }]);
+  assert.equal(input.open_tasks, 1);
+});
+
+test('parseStatus takes the last STATUS line', () => {
+  // SUT and Assert
+  assert.equal(parseStatus('STATUS: BLOCKED\n...\nSTATUS: DONE\n'), 'DONE');
+  assert.equal(parseStatus('all good'), null);
+  assert.equal(parseStatus('status: done'), null);
+});
+
+test('countOpenTasks counts unticked task lines only', () => {
+  // SUT and Assert
+  assert.equal(countOpenTasks('- [x] 1.1 a\n- [ ] 1.2 b\n  - [ ] 1.3 c\ntext - [ ] not a task'), 2);
+});
+
+// The report comes from a job that ran agent code: broken stats count as an agent with no step.
+test('readAgentReport reads the status from the whole report and survives broken stats', (t) => {
+  // Setup
+  const dir = mkdtempSync(join(tmpdir(), 'report-'));
+  writeFileSync(join(dir, 'stats.json'), 'not json');
+  writeFileSync(join(dir, 'final-report.txt'), `STATUS: BLOCKED\n${'line\n'.repeat(100)}`);
+  // SUT
+  const report = readAgentReport(dir);
+  // Assert
+  assert.equal(report.status, 'BLOCKED');
+  assert.equal(report.steps, 0);
+  assert.match(report.report, /^\[\.\.\. cut \.\.\.\]/);
+  assert.equal(readAgentReport(join(dir, 'missing')), null);
+});
