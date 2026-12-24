@@ -80,6 +80,7 @@ code block, and nothing else, with one verdict for every finding:
       "outcome": "reframed",
       "severity": "minor",
       "reason": "The order is right today only because sort.Slice happens to keep equal keys in place on this input; sort.Slice documents that it is not stable.",
+      "title": "List relies on sort.Slice keeping equal keys in order",
       "problem": "List relies on sort.Slice keeping equal keys in order, which its documentation does not promise.",
       "fix": "Use sort.SliceStable, or add the id as a second key."
     },
@@ -105,7 +106,7 @@ code block, and nothing else, with one verdict for every finding:
 - `severity`: `blocking` or `minor`.
 - `reason`: what you checked and what you found, in one or two sentences, naming the function or
   the documentation you read.
-- `problem` and `fix`: only for `reframed`.
+- `problem`, `fix` and `title` (one line of at most 100 characters): only for `reframed`.
 - `evidence`: only for `rejected`, and required: where the claim is shown false (`path:line`, or
   the documentation's words).
 - `duplicate_of`: only for `duplicate`, the smaller id of the finding it repeats.

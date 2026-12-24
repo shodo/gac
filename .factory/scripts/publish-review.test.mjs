@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  sortFindings, verdictReason, forWhom,
   extractJson, validPath, parseReview, commentableLines, unquotePath, unexamined, failedChecks, applyOutcomes, decideVerdict,
   buildReview, foldComments, filesForPass, mergeFindings, isTestFile, parseVerdicts, applyVerdicts, renderFinding,
 } from './publish-review.mjs';
@@ -265,7 +266,8 @@ test('buildReview marks design findings for a person', () => {
   const { body, verdict } = build(clean(), { reviews: { spec } });
   // Assert
   assert.equal(verdict, 'request_changes');
-  assert.match(body, /\*\*design\*\* \(for a person: the specs or the design\) · specs and design pass/);
+  assert.match(body, /#1 · \*\*blocking\*\* · for you \(specs or design\) · \*\*design\*\* · specs and design pass/);
+  assert.match(body, /\| 1 \| \*\*blocking\*\* \| \*\*you\*\* \| design \|/);
 });
 
 test('parseReview keeps the valid paths of examined', () => {
@@ -517,4 +519,57 @@ test('applyVerdicts keeps a duplicate whose original was rejected', () => {
   assert.equal(duplicates, 0);
   assert.deepEqual(kept.map((f) => f.problem), ['b']);
   assert.deepEqual(rejected.map((f) => f.problem), ['a']);
+});
+
+// The reader must see at once what blocks and who acts.
+test('sortFindings puts blocking first and, within each, the findings for a person first', () => {
+  // Setup
+  const findings = [
+    { category: 'bug', severity: 'minor', problem: 'a' },
+    { category: 'test-useless', severity: 'blocking', problem: 'b' },
+    { category: 'design', severity: 'minor', problem: 'c' },
+    { category: 'design', severity: 'blocking', problem: 'd' },
+  ];
+  // SUT
+  const sorted = sortFindings(findings);
+  // Assert
+  assert.deepEqual(sorted.map((f) => [f.number, f.problem]), [[1, 'd'], [2, 'b'], [3, 'c'], [4, 'a']]);
+  assert.equal(forWhom(sorted[0]), 'you (specs or design)');
+  assert.equal(forWhom(sorted[1]), 'the implementer');
+});
+
+test('verdictReason says why the review asks for changes, approves, or is incomplete', () => {
+  // Setup
+  const usable = { verdict: 'request_changes', findings: [{}], dropped: 0 };
+  const findings = [
+    { category: 'design', severity: 'blocking' },
+    { category: 'bug', severity: 'blocking' },
+    { category: 'bug', severity: 'minor' },
+  ];
+  // SUT and Assert
+  assert.equal(
+    verdictReason({ verdict: 'request_changes', failed: [{ name: 'make-check' }], findings, parsedList: [usable] }),
+    '**Why:** `make check` failed; 2 blocking finding(s) (1 for you, 1 for the implementer). 1 minor finding(s) do not block.',
+  );
+  assert.equal(verdictReason({ verdict: 'approve', failed: [], findings: [findings[2]], parsedList: [usable] }), '**Why:** no blocking findings. 1 minor finding(s) do not block.');
+  assert.match(verdictReason({ verdict: null, failed: [], findings: [], parsedList: [{ error: 'x' }] }), /1 pass\(es\) left no usable result/);
+});
+
+test('buildReview lists every finding in a table under the verdict, even those with a line comment', () => {
+  // Setup
+  const review = {
+    checks: PASSED,
+    message: message({ verdict: 'request_changes', summary: 's', findings: [
+      finding({ path: 'a.go', line: 2, title: 'Ignored | error `x`', severity: 'minor' }),
+      finding({ path: 'b.go', line: 3, problem: 'word '.repeat(40).trim() }),
+    ] }),
+  };
+  // SUT
+  const { body, comments } = build(review, { commentable: new Map([['a.go', new Set([2])], ['b.go', new Set([3])]]) });
+  // Assert
+  assert.equal(comments.length, 2);
+  assert.match(body, /\*\*Why:\*\* 1 blocking finding\(s\) \(0 for you, 1 for the implementer\)\. 1 minor finding\(s\) do not block\./);
+  assert.match(body, /\| 1 \| \*\*blocking\*\* \| implementer \| bug \| `b\.go:3` \| `(word ){23}word…` \|/);
+  assert.match(body, /\| 2 \| minor \| implementer \| bug \| `a\.go:2` \| `Ignored \\\| error x` \|/);
+  assert.match(comments[0].body, /^#1 · \*\*blocking\*\*/);
 });
