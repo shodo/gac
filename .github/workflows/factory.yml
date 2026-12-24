@@ -185,6 +185,7 @@ jobs:
     with:
       round: 2
       previous_round: 1
+      previous_state_sha: ${{ needs.round_1.outputs.state_sha }}
       change: ${{ needs.setup.outputs.change }}
       branch: ${{ needs.setup.outputs.branch }}
       pr: ${{ fromJSON(needs.setup.outputs.pr) }}
@@ -204,6 +205,7 @@ jobs:
     with:
       round: 3
       previous_round: 2
+      previous_state_sha: ${{ needs.round_2.outputs.state_sha }}
       change: ${{ needs.setup.outputs.change }}
       branch: ${{ needs.setup.outputs.branch }}
       pr: ${{ fromJSON(needs.setup.outputs.pr) }}
@@ -223,6 +225,7 @@ jobs:
     with:
       round: 4
       previous_round: 3
+      previous_state_sha: ${{ needs.round_3.outputs.state_sha }}
       change: ${{ needs.setup.outputs.change }}
       branch: ${{ needs.setup.outputs.branch }}
       pr: ${{ fromJSON(needs.setup.outputs.pr) }}
@@ -242,6 +245,7 @@ jobs:
     with:
       round: 5
       previous_round: 4
+      previous_state_sha: ${{ needs.round_4.outputs.state_sha }}
       change: ${{ needs.setup.outputs.change }}
       branch: ${{ needs.setup.outputs.branch }}
       pr: ${{ fromJSON(needs.setup.outputs.pr) }}
@@ -274,21 +278,28 @@ jobs:
       R3_NEXT: ${{ needs.round_3.outputs.next }}
       R4_NEXT: ${{ needs.round_4.outputs.next }}
       R5_NEXT: ${{ needs.round_5.outputs.next }}
+      R1_SHA: ${{ needs.round_1.outputs.state_sha }}
+      R2_SHA: ${{ needs.round_2.outputs.state_sha }}
+      R3_SHA: ${{ needs.round_3.outputs.state_sha }}
+      R4_SHA: ${{ needs.round_4.outputs.state_sha }}
+      R5_SHA: ${{ needs.round_5.outputs.state_sha }}
     steps:
       # A round concluded when it has an output, which it hands over only after uploading its
-      # state (factory-round.yml): the last one is the state to report. The first round that
-      # failed or was cancelled makes the run fail.
+      # state (factory-round.yml): the last one is the state to report, checked against the
+      # SHA-256 that round handed over. The first round that failed or was cancelled makes the run
+      # fail.
       - name: Find the last round
         id: last
         run: |
-          last=0 failed=""
+          last=0 failed="" sha=""
           for n in 1 2 3 4 5; do
-            result_var="R${n}_RESULT" next_var="R${n}_NEXT"
-            case "${!next_var}" in implement|complete|needs-human) last=$n ;; esac
+            result_var="R${n}_RESULT" next_var="R${n}_NEXT" sha_var="R${n}_SHA"
+            case "${!next_var}" in implement|complete|needs-human) last=$n sha="${!sha_var}" ;; esac
             if [ -z "$failed" ] && { [ "${!result_var}" = failure ] || [ "${!result_var}" = cancelled ]; }; then failed=$n; fi
           done
           echo "last=$last" >> "$GITHUB_OUTPUT"
           echo "failed=$failed" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "last round concluded: $last; first round failed: ${failed:-none}"
 
       - name: Fresh checkout of change/<name>
@@ -314,6 +325,16 @@ jobs:
         with:
           name: factory-state-r${{ steps.last.outputs.last }}
           path: ${{ runner.temp }}/state
+
+      - name: Check the last round's state
+        if: steps.last.outputs.last != '0'
+        env:
+          STATE_SHA: ${{ steps.last.outputs.sha }}
+        run: |
+          actual="$(cat "$RUNNER_TEMP/state/state.json" "$RUNNER_TEMP/state/fix.json" | sha256sum | cut -d' ' -f1)"
+          if ! [[ "$STATE_SHA" =~ ^[0-9a-f]{64}$ ]] || [ "$actual" != "$STATE_SHA" ]; then
+            echo "::error::the state of the last round is not the one its conclude job uploaded"; exit 1
+          fi
 
       - name: Post the outcome
         env:

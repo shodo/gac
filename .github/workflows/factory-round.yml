@@ -46,10 +46,15 @@
 #                 round and factory.yml's finish job read. Posts nothing.
 #
 # Artifacts are found by name, and jobs that ran the branch's code run before the ones that upload
-# the reviews, the verification and the state. Names are unique in a run, so code that uploaded an
-# artifact under one of those names first would make the real upload fail, and its job with it:
-# every job that reads an artifact runs only when the job that uploads it succeeded, so a planted
-# artifact is never read. Each name carries the round, so rounds do not collide.
+# the reviews and the verification. Names are unique in a run, so code that uploaded an artifact
+# under one of those names first would make the real upload fail, and its job with it: every job
+# that reads an artifact runs only when the job that uploads it succeeded, and within a round no
+# code of the branch runs between those uploads and their readers. Each name carries the round, so
+# rounds do not collide.
+# The state crosses rounds, and the next round's branch code runs after it is uploaded: with the
+# run's artifact token, that code could delete it and upload another under the same name. So the
+# conclude job hands over the SHA-256 of the state as an output, which no other job can change, and
+# every job that reads the state checks it first (previous_state_sha).
 #
 # The agents' raw events are never printed: the job summaries show tools, errors, tokens, cost and
 # the round's findings, redacted.
@@ -66,6 +71,11 @@ on:
         description: The round before (0 for the first), whose state this round reads
         required: true
         type: number
+      previous_state_sha:
+        description: The SHA-256 of the state of the round before (state.json then fix.json), from its output
+        required: false
+        type: string
+        default: ''
       change:
         description: The change, validated by factory.yml's setup job
         required: true
@@ -94,6 +104,9 @@ on:
       next:
         description: What comes after the round (implement, complete, needs-human); empty when it did not conclude
         value: ${{ jobs.conclude.outputs.next }}
+      state_sha:
+        description: The SHA-256 of the round's state (state.json then fix.json), which its readers check
+        value: ${{ jobs.conclude.outputs.state_sha }}
 
 permissions:
   contents: read
@@ -114,6 +127,7 @@ env:
   CHANGE: ${{ inputs.change }}
   BRANCH: ${{ inputs.branch }}
   PR: ${{ inputs.pr }}
+  PREVIOUS_STATE_SHA: ${{ inputs.previous_state_sha }}
 
 jobs:
   implement:
@@ -154,6 +168,14 @@ jobs:
         with:
           name: factory-state-r${{ inputs.previous_round }}
           path: ${{ runner.temp }}/previous
+
+      - name: Check the state of the round before
+        if: inputs.previous_round > 0
+        run: |
+          actual="$(cat "$RUNNER_TEMP/previous/state.json" "$RUNNER_TEMP/previous/fix.json" | sha256sum | cut -d' ' -f1)"
+          if ! [[ "$PREVIOUS_STATE_SHA" =~ ^[0-9a-f]{64}$ ]] || [ "$actual" != "$PREVIOUS_STATE_SHA" ]; then
+            echo "::error::the state of round $PREVIOUS_ROUND is not the one its conclude job uploaded"; exit 1
+          fi
 
       # No cache: this job runs agent-written code, which could write into the Go cache that the
       # CI on main restores afterwards.
@@ -605,6 +627,14 @@ jobs:
           name: factory-state-r${{ inputs.previous_round }}
           path: ${{ runner.temp }}/previous
 
+      - name: Check the state of the round before
+        if: inputs.previous_round > 0
+        run: |
+          actual="$(cat "$RUNNER_TEMP/previous/state.json" "$RUNNER_TEMP/previous/fix.json" | sha256sum | cut -d' ' -f1)"
+          if ! [[ "$PREVIOUS_STATE_SHA" =~ ^[0-9a-f]{64}$ ]] || [ "$actual" != "$PREVIOUS_STATE_SHA" ]; then
+            echo "::error::the state of round $PREVIOUS_ROUND is not the one its conclude job uploaded"; exit 1
+          fi
+
       - name: Install OpenCode
         run: npm install --global "@opencode/cli@${OPENCODE_VERSION}"
 
@@ -810,6 +840,7 @@ jobs:
       contents: read
     outputs:
       next: ${{ steps.next.outputs.next }}
+      state_sha: ${{ steps.next.outputs.state_sha }}
     env:
       COMMIT: ${{ needs.target.outputs.commit }}
     steps:
@@ -861,6 +892,14 @@ jobs:
           name: factory-state-r${{ inputs.previous_round }}
           path: ${{ runner.temp }}/previous
 
+      - name: Check the state of the round before
+        if: inputs.previous_round > 0
+        run: |
+          actual="$(cat "$RUNNER_TEMP/previous/state.json" "$RUNNER_TEMP/previous/fix.json" | sha256sum | cut -d' ' -f1)"
+          if ! [[ "$PREVIOUS_STATE_SHA" =~ ^[0-9a-f]{64}$ ]] || [ "$actual" != "$PREVIOUS_STATE_SHA" ]; then
+            echo "::error::the state of round $PREVIOUS_ROUND is not the one its conclude job uploaded"; exit 1
+          fi
+
       - name: Conclude the round
         env:
           IMPLEMENT: ${{ inputs.implement }}
@@ -885,12 +924,16 @@ jobs:
           retention-days: 1
 
       # Only now, after the upload: a round whose state did not upload (a name already taken, see
-      # the top) has no output, so the run never reads an artifact it did not write.
+      # the top) has no output, so the run never reads an artifact it did not write. The SHA-256 of
+      # the state lets its readers check that it is still the one uploaded here.
       - name: Hand over what comes next
         id: next
         run: |
           next="$(cat "$RUNNER_TEMP/state/next")"
           case "$next" in
-            implement|complete|needs-human) echo "next=$next" >> "$GITHUB_OUTPUT" ;;
+            implement|complete|needs-human) ;;
             *) echo "::error::unexpected outcome of the round"; exit 1 ;;
           esac
+          sha="$(cat "$RUNNER_TEMP/state/state.json" "$RUNNER_TEMP/state/fix.json" | sha256sum | cut -d' ' -f1)"
+          echo "next=$next" >> "$GITHUB_OUTPUT"
+          echo "state_sha=$sha" >> "$GITHUB_OUTPUT"

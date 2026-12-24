@@ -50,7 +50,10 @@ const isBlocking = (finding) => finding.severity !== 'minor';
 
 // What comes after the round:
 //   needs-human  the implementer did not report DONE (blocked, or no clear status); the round ran
-//                no review; or the review is incomplete; or only findings for a person block;
+//                no review; or the review is incomplete: a pass gave no usable result, or asked for
+//                changes with findings that could not be read. The later rounds run only the fixes
+//                pass, so they would never look at what that pass missed: the run stops here even
+//                when the implementer has work. Or only findings for a person block;
 //   implement    a check failed, a task is still open, or a blocking finding is for the implementer:
 //                another round can fix it (the run decides whether one is left);
 //   complete     nothing blocks.
@@ -58,9 +61,10 @@ const isBlocking = (finding) => finding.severity !== 'minor';
 export function decideNext({ implement, review, implementer, openTasks, outcome, findings }) {
   if (implement && implementer?.status !== 'DONE') return 'needs-human';
   if (!review || !outcome || outcome.verdict === null) return 'needs-human';
+  if (outcome.missing > 0 || outcome.unexplained > 0) return 'needs-human';
   const blocking = findings.filter(isBlocking);
   if (outcome.failed.length > 0 || (openTasks ?? 0) > 0 || blocking.some((f) => !isForAPerson(f))) return 'implement';
-  if (blocking.length > 0 || outcome.unexplained > 0) return 'needs-human';
+  if (blocking.length > 0) return 'needs-human';
   return 'complete';
 }
 

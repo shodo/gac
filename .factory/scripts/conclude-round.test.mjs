@@ -37,6 +37,13 @@ test('decideNext asks for another round only for work the implementer can do', (
   assert.equal(next({ outcome: outcome([], { unexplained: 1, verdict: 'request_changes' }) }), 'needs-human');
 });
 
+// The later rounds run only the fixes pass: what an unreadable pass missed would never be reviewed.
+test('decideNext stops for a person when a pass gave no usable result, even with work for the implementer', () => {
+  // SUT and Assert
+  assert.equal(next({ findings: [bug()], outcome: outcome([bug()], { missing: 1 }) }), 'needs-human');
+  assert.equal(next({ findings: [bug()], outcome: outcome([bug()], { unexplained: 1 }) }), 'needs-human');
+});
+
 test('decideNext stops for a person when the implementer did not finish or nothing was reviewed', () => {
   // SUT and Assert
   assert.equal(next({ implementer: { ...DONE, status: 'BLOCKED' }, findings: [bug()] }), 'needs-human');
