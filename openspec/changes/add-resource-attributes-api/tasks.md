@@ -17,8 +17,8 @@ what-and-why comment and `// Setup`, `// SUT`, `// Assert` sections. Commit once
 
 ## 1. Use cases
 
-- [ ] 1.1 Add the messages `invalid attribute name`, `invalid attribute value` and `too many
-  attributes` to `internal/authz/app/errors.go`, and `internal/authz/app/get_resource_attributes.go`
+- [ ] 1.1 Add the messages `invalid attribute name` and `invalid attribute value` to
+  `internal/authz/app/errors.go`, and `internal/authz/app/get_resource_attributes.go`
   with `GetResourceAttributesQuery`, `GetResourceAttributes`, `NewGetResourceAttributes` and
   `Execute` (design D1); verify with unit tests in `get_resource_attributes_test.go` using a fake
   `domain.ResourceAttributesRepository`, as listed in design D5; `make check` passes
@@ -58,8 +58,8 @@ what-and-why comment and `// Setup`, `// SUT`, `// Assert` sections. Commit once
   database-failure service test; `go vet -tags servicetest ./service-tests/...
   ./internal/authz/infra/...` passes
 - [ ] 3.2 Add an "Attributes" part to the "Resource endpoints" section of `README.md`: both routes,
-  the value kinds and their JSON form, name rules, limits (100 attributes, 4096 bytes per value, 100
-  set elements, depth 4, 524288-byte patch body), Merge Patch with `null` to remove, atomicity, and
+  the value kinds and their JSON form, name rules, no limit on attributes but a 1 MiB patch body,
+  Merge Patch with `null` to remove, atomicity, and
   the error bodies with their status codes; verify that the documented examples match the service
   tests' expectations
 

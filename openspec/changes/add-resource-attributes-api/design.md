@@ -6,7 +6,7 @@
   `AttributeName`, `AttributeValue` with `ParseAttributeValue` and a canonical `MarshalJSON`,
   the `ResourceAttributes` aggregate with `Apply(AttributeChanges)`, `SetAttribute`,
   `RemoveAttribute`, `NewAttributeChanges`, the sentinels `ErrInvalidAttributeName`,
-  `ErrInvalidAttributeValue`, `ErrTooManyAttributes`, the `ResourceAttributesRepository` port
+  `ErrInvalidAttributeValue`, the `ResourceAttributesRepository` port
   (`Get`, `Update(ctx, urn, func(*ResourceAttributes) error)`), its PostgreSQL adapter and migration
   `00003`. This change is implemented only after that one is merged.
 - `internal/authz/app` has one use case per operation (`GetResource`, `AddResource`, …), `Error`
@@ -61,18 +61,13 @@ func (uc *UpdateResourceAttributes) Execute(ctx context.Context, command UpdateR
   `NewAttributeChanges` (a name twice → `invalid attribute name`). An invalid request never takes a
   lock or opens a transaction.
 - Then `repository.Update(ctx, urn, func(a) error { … a.Apply(changes) … })`, keeping the
-  aggregate the callback received to return it. `ErrTooManyAttributes` → `KindInvalidInput`
-  `too many attributes`; any other error → `fmt.Errorf("updating attributes of %s: %w", urn, err)`.
+  aggregate the callback received to return it. Any error →
+  `fmt.Errorf("updating attributes of %s: %w", urn, err)`: the domain has no limit on attributes,
+  so `Apply` cannot fail on input the use case has already validated.
 - Returning the updated aggregate lets the handler answer the state after the change without a
   second read, which could see a later change.
-- The new messages `invalidAttributeNameMessage`, `invalidAttributeValueMessage` and
-  `tooManyAttributesMessage` join the constants in `errors.go`; none contains the received name or
-  value.
-- "Too many attributes" is `KindInvalidInput` (`400`), not a new kind for `409`: the request is
-  rejected for exceeding a documented limit, like an invalid page size, and a client fixes it by
-  sending fewer attributes. Alternative: `409 Conflict`, since the outcome depends on the stored
-  state; rejected because it would add a kind for one case and blur `409`, which today means
-  "already exists".
+- The new messages `invalidAttributeNameMessage` and `invalidAttributeValueMessage` join the
+  constants in `errors.go`; neither contains the received name or value.
 - `Remove` is a field rather than a `null` value in `Value`: JSON Merge Patch is the HTTP format;
   another caller (a CLI, a job) expresses a removal without knowing about it.
 
@@ -112,7 +107,7 @@ func (h *ResourceAttributesHandler) Register(mux *http.ServeMux)
 
 `PATCH` → `h.update`:
 
-1. `r.Body = http.MaxBytesReader(w, r.Body, maxPatchBodyBytes)`, `maxPatchBodyBytes = 524288`.
+1. `r.Body = http.MaxBytesReader(w, r.Body, maxPatchBodyBytes)`, `maxPatchBodyBytes = 1048576`.
 2. `dec := json.NewDecoder(r.Body)`; the first `dec.Token()` must be `json.Delim('{')`, otherwise
    (including `null`, `[`, a string, an empty body) the body is malformed.
 3. While `dec.More()`: the next token is the member name (a `string`), then
@@ -130,8 +125,11 @@ func (h *ResourceAttributesHandler) Register(mux *http.ServeMux)
   layer's `invalid request body`, as for `POST`.
 - `json.RawMessage` keeps the bytes as sent, so invalid UTF-8 inside a value reaches
   `ParseAttributeValue`, which rejects it, instead of being silently replaced.
-- `524288` bytes: 100 attributes of at most 4096 bytes each is 409600 bytes of values; the rest
-  leaves room for names, separators and formatting. `413` as for `POST`.
+- `1048576` bytes (1 MiB): the domain has no limit on attributes, so this is an operational bound
+  on what one request makes gac read and parse, not a domain rule. Large enough for values such as
+  a set of 10000 UUIDs (about 390 KB), and in line with common proxy defaults (nginx
+  `client_max_body_size`). A client whose patch is larger sends it in several requests, each still
+  atomic. `413` as for `POST`.
 - The request `Content-Type` is not checked, as for `POST`. `application/merge-patch+json`, the
   RFC 7396 media type, and `application/json` are both accepted.
 - Merge Patch over a per-attribute `PUT`: several attributes change in one atomic request (an owner
@@ -156,10 +154,9 @@ Each scenario at the lowest level that can verify it, named after it:
   - `update_resource_attributes_test.go`: nil repository rejected; invalid URN; "Invalid attribute
     name is rejected" (bad name; name twice) and "Invalid attribute value is rejected" (one subtest
     per value) → `KindInvalidInput` with the spec's message, repository not called, message without
-    the received name or value; "Too many attributes are rejected over HTTP" (the fake runs the
-    callback on an aggregate holding 100 attributes) → `KindInvalidInput` `too many attributes`;
-    not found; another error wrapped; "Several attributes change in one request" (the callback
-    applies set and remove; the returned aggregate is the result); `Remove` ignores `Value`.
+    the received name or value; not found; another error wrapped; "Several attributes change in
+    one request" (the callback applies set and remove; the returned aggregate is the result);
+    `Remove` ignores `Value`.
 - **HTTP unit tests** (`httptest`, fakes for the two use cases):
   - "Attributes fields" and "Resource without attributes" (exact bodies from a fake aggregate);
     path values reach the getter decoded.
@@ -175,7 +172,7 @@ Each scenario at the lowest level that can verify it, named after it:
 - **Service tests** (`service-tests/attributes_test.go`), for what needs the real stack: "Attributes
   are set and read back", "Several attributes change in one request", "Empty patch changes
   nothing", "Attribute names are case-sensitive over HTTP", "One invalid change rejects the whole
-  patch", "Too many attributes are rejected over HTTP", "Changing the attributes of an unknown
+  patch", "Large attribute values are accepted", "Changing the attributes of an unknown
   resource is not found over HTTP", "Recreated resource has no attributes", "Other method on an
   attributes path is rejected", and the two attribute requests added to "Database failure is
   reported as an internal error". Resources are created with `createResource`; no SQL.
@@ -190,8 +187,11 @@ Each scenario at the lowest level that can verify it, named after it:
   Conditional requests (`ETag` / `If-Match`) can be added later without breaking clients.
 - [A resource exists without attributes between `POST` and the first `PATCH`] → Safe under the
   policy model recorded in `add-resource-attributes` (allow-only; a missing attribute never grants).
-- [The response of `PATCH` can be up to about 400 KiB] → Bounded by the domain limits; clients that
-  do not need it can ignore the body.
+- [The response of `PATCH` and `GET` holds every attribute of the resource, with no domain bound]
+  → Its size is up to whoever designs the resources, as in `add-resource-attributes`; clients of
+  `PATCH` that do not need it can ignore the body.
+- [A 1 MiB body can make the parser allocate about 200 MB] → Recorded as a risk in
+  `add-resource-attributes`; the body limit is the bound for now.
 - [Moving the HTTP helpers touches `resource_handler.go`] → A separate task with the existing
   handler tests unchanged as its proof.
 

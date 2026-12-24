@@ -79,12 +79,19 @@ the attributes representation after the change. The request's `Content-Type` SHA
   `{"team":"A"}`
 - **THEN** gac answers `404` with the body `{"error":"resource not found"}`
 
+#### Scenario: Large attribute values are accepted
+- **GIVEN** the resource `urn:gac:acme:document:42` is stored
+- **WHEN** a client sends `PATCH /api/v1/resources/acme/document/42/attributes` with a body setting
+  `courses` to a set of 1000 distinct strings
+- **THEN** gac answers `200`
+- **AND** `GET /api/v1/resources/acme/document/42/attributes` answers `courses` with those 1000
+  strings
+
 ### Requirement: Rejected attribute changes change nothing
 gac SHALL answer `PATCH /api/v1/resources/{tenant}/{type}/{id}/attributes` with status `400` and
 the JSON body `{"error":"invalid attribute name"}` when a member name is not a valid attribute name
-or appears twice, `{"error":"invalid attribute value"}` when a value is not a valid attribute value,
-and `{"error":"too many attributes"}` when the result would exceed 100 attributes. No attribute
-SHALL change, and the body SHALL NOT echo the rejected name or value.
+or appears twice, and `{"error":"invalid attribute value"}` when a value is not a valid attribute
+value. No attribute SHALL change, and the body SHALL NOT echo the rejected name or value.
 
 #### Scenario: One invalid change rejects the whole patch
 - **GIVEN** the resource `urn:gac:acme:document:42` has `team` `"A"`
@@ -104,13 +111,6 @@ SHALL change, and the body SHALL NOT echo the rejected name or value.
   value is `9007199254740992`, `["a",1]`, `["a","a"]` or `{"geo":{"a":1,"a":2}}`
 - **THEN** gac answers `400` with the body `{"error":"invalid attribute value"}`
 
-#### Scenario: Too many attributes are rejected over HTTP
-- **GIVEN** the resource `urn:gac:acme:document:42` has 100 attributes
-- **WHEN** a client sends `PATCH /api/v1/resources/acme/document/42/attributes` with a body setting
-  one new attribute name
-- **THEN** gac answers `400` with the body `{"error":"too many attributes"}`
-- **AND** the resource still has its 100 attributes, unchanged
-
 ### Requirement: Changing attributes with a malformed body
 gac SHALL answer `PATCH /api/v1/resources/{tenant}/{type}/{id}/attributes` with status `400` and the
 JSON body `{"error":"invalid request body"}` when the body is empty, is not valid JSON, or is not a
@@ -124,19 +124,19 @@ single JSON object. Nothing SHALL change.
 
 ### Requirement: Changing attributes with a body too large
 gac SHALL answer `PATCH /api/v1/resources/{tenant}/{type}/{id}/attributes` with status `413` and the
-JSON body `{"error":"request body too large"}` when the body is larger than 524288 bytes, without
-changing anything.
+JSON body `{"error":"request body too large"}` when the body is larger than 1048576 bytes (1 MiB),
+without changing anything.
 
 #### Scenario: Oversized patch body is rejected
-- **WHEN** a client sends `PATCH /api/v1/resources/acme/document/42/attributes` with a body of 524289
-  bytes
+- **WHEN** a client sends `PATCH /api/v1/resources/acme/document/42/attributes` with a body of
+  1048577 bytes
 - **THEN** gac answers `413` with `Content-Type: application/json` and the body
   `{"error":"request body too large"}`
 
 #### Scenario: Patch body at the limit is accepted
 - **GIVEN** the resource `urn:gac:acme:document:42` is stored
 - **WHEN** a client sends `PATCH /api/v1/resources/acme/document/42/attributes` with a valid body
-  padded with spaces to exactly 524288 bytes
+  padded with spaces to exactly 1048576 bytes
 - **THEN** gac answers `200`
 
 ### Requirement: Accepted methods on attributes paths

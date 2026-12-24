@@ -16,8 +16,8 @@ a policy evaluated in between would decide on facts nobody intended.
   (RFC 7396): each member sets an attribute to a value, or removes it with `null`; all changes are
   applied at once or none is. Answers `200` with the attributes after the change. Errors:
   `400 {"error":"invalid attribute name"}`, `400 {"error":"invalid attribute value"}`,
-  `400 {"error":"too many attributes"}`, `400 {"error":"invalid request body"}`,
-  `413 {"error":"request body too large"}`, and the `404` and invalid-URN `400` of `GET`.
+  `400 {"error":"invalid request body"}`, `413 {"error":"request body too large"}` (over 1 MiB),
+  and the `404` and invalid-URN `400` of `GET`.
 - The attributes path accepts `GET`, `HEAD` and `PATCH`; other methods answer `405` with
   `Allow: GET, HEAD, PATCH`.
 - The new endpoints are open to every caller and report unexpected failures as
