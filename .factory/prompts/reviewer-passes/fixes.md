@@ -14,8 +14,8 @@ with `findings` (each with an `id`, `category`, `severity`, `title`, `path`, `li
    and decide whether the problem is gone. A problem is gone only when you can point at the change
    that removes it, and the reason the finding gave no longer holds: for a **test-useless**
    finding, the change to the code it named would now make the test fail. If the problem is still
-   there, report it again as a finding, with the same category and severity, and in `problem` what
-   is still wrong in `HEAD`. Do not report a problem that is gone.
+   there, report it again as a finding, with the same category and severity, the `path` and `line`
+   where it is in `HEAD`, and in `problem` what is still wrong in `HEAD`. Do not report a problem that is gone.
 2. For each check of `failed_checks`, look at the logs in `${CHECKS}/`: a check that still fails is
    a **check** finding, with its cause.
 3. Review the diff from `${FIX_BASE}` to `HEAD` as you would review any change: a fix that breaks a

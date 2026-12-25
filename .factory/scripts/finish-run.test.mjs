@@ -2,7 +2,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decideOutcome, finalReason, roundsLine, renderFinal, firstFailure, renderFailure, factoryThreads, factoryPosts } from './finish-run.mjs';
+import {
+  decideOutcome, finalReason, costLine, renderFinal, renderRunDetails, commentLinks, firstFailure, renderFailure, factoryThreads, factoryPosts,
+} from './finish-run.mjs';
 import { safeText } from './lib/review.mjs';
 
 const C1 = 'a'.repeat(40);
@@ -23,9 +25,12 @@ const state = (extra = {}) => ({
   ...extra,
 });
 const render = (s, extra = {}) => renderFinal({
-  state: s, rounds: 2, outcome: decideOutcome({ state: s }), safe: safeText('', new Set()), commentable: new Map(),
-  unchangedSince: () => false, change: 'add-x', model: 'm', runUrl: 'https://github.com/o/r/actions/runs/9', ...extra,
+  state: s, outcome: decideOutcome({ state: s }), safe: safeText('', new Set()), commentable: new Map(),
+  unchangedSince: () => false, change: 'add-x', model: 'm', runUrl: 'https://github.com/o/r/actions/runs/9',
+  blobUrl: `https://github.com/o/r/blob/${C2}`, ...extra,
 });
+// The rounds are the agents' business: nothing a person reads names them.
+const noRounds = (text) => assert.doesNotMatch(text, /round/i);
 
 test('decideOutcome labels the pull request after the last round', () => {
   // SUT and Assert
@@ -36,49 +41,57 @@ test('decideOutcome labels the pull request after the last round', () => {
   assert.deepEqual(decideOutcome({ state: null }), { title: 'FAILED', label: 'factory:needs-human' });
 });
 
-test('finalReason says what is left for whom, and when the rounds ran out', () => {
+test('finalReason says what is left for whom, without rounds', () => {
   // SUT and Assert
-  assert.equal(finalReason(state({ next: 'complete', findings: [bug({ severity: 'minor' })] }), 2), '**Why:** no blocking findings. 1 minor finding(s) do not block.');
-  assert.equal(finalReason(state({ findings: [design()] }), 2), '**Why:** 1 blocking finding(s) for you.');
+  assert.equal(finalReason(state({ next: 'complete', findings: [bug({ severity: 'minor' })] })), '**Why:** no blocking findings. 1 minor finding(s) do not block.');
+  assert.equal(finalReason(state({ findings: [design()] })), '**Why:** 1 blocking finding(s) for you.');
   assert.equal(
-    finalReason(state({ next: 'implement', findings: [bug()], failed: [{ name: 'make-check' }] }), 2),
-    '**Why:** `make check` failed; 1 blocking finding(s) for the implementer after the last round (2 of 2).',
+    finalReason(state({ next: 'implement', findings: [bug()], failed: [{ name: 'make-check' }] })),
+    '**Why:** `make check` failed; 1 blocking finding(s) the implementer did not fix.',
   );
-  assert.match(finalReason(state({ implementer: { status: 'BLOCKED' } }), 2), /the implementer is blocked and asks a question/);
-  assert.match(finalReason(state({ review: false, verdict: null }), 1), /the run did not review the work/);
-  assert.match(finalReason(state({ verdict: null, missing: 2 }), 2), /2 review pass\(es\) left no usable result/);
+  assert.match(finalReason(state({ implementer: { status: 'BLOCKED' } })), /the implementer is blocked and asks a question/);
+  assert.match(finalReason(state({ review: false, verdict: null })), /the run did not review the work/);
+  assert.match(finalReason(state({ verdict: null, missing: 2 })), /2 review pass\(es\) left no usable result/);
 });
 
-test('roundsLine sums up every round and the cost', () => {
-  // SUT
-  const line = roundsLine(state(), 2);
-  // Assert
-  assert.equal(line, 'Rounds: 2 of 2 (round 1: implementer `DONE`, 3 blocking for the implementer, 1 for you; round 2: implementer `DONE`, 0 blocking for the implementer, 1 for you). Cost $0.37 (implementer $0.07, review $0.30).');
+test('costLine adds up the cost of the whole run', () => {
+  // SUT and Assert
+  assert.equal(costLine(state()), 'Cost $0.37 (implementer $0.07, review $0.30).');
 });
 
-// Only what is still open is posted: the comments of a finding found in an earlier round go on its
-// line only if its file has not changed since, otherwise in the body with the round's commit.
-test('renderFinal comments on lines that still hold the finding, the rest in the body', () => {
+// Every finding that can go on a line is a comment on the code; the summary table links to it.
+test('renderFinal comments on the code and sums up the findings in a table with links', () => {
   // Setup
-  const s = state({ findings: [design({ path: 'design.md', line: 4, round: 1 }), bug({ path: 'a.go', line: 2, round: 2, problem: 'new' })] });
-  const commentable = new Map([['design.md', new Set([4])], ['a.go', new Set([2])]]);
+  const s = state({ findings: [design({ path: 'openspec/design.md', line: 4, round: 1 }), bug({ path: 'internal/a.go', line: 2, title: 'a test passes without the check' })] });
+  const commentable = new Map([['openspec/design.md', new Set([4])], ['internal/a.go', new Set([2])]]);
+  const links = new Map([[1, 'https://github.com/o/r/pull/1#discussion_r1'], [2, 'https://github.com/o/r/pull/1#discussion_r2']]);
   // SUT
-  const { body, comments } = render(s, { commentable });
+  const before = render(s, { commentable, unchangedSince: () => true });
+  const after = render(s, { commentable, unchangedSince: () => true, links });
   // Assert
-  assert.deepEqual(comments.map((c) => c.path), ['a.go']);
-  assert.match(body, /Where: design\.md:4/);
-  assert.match(body, /Line \(as of round 1, `aaaaaaa`\)\./);
-  assert.match(body, /### Factory `add-x`: NEEDS HUMAN/);
-  assert.match(body, /<details><summary>Implementer's report, round 2<\/summary>/);
+  assert.deepEqual(before.comments.map((c) => [c.path, c.line]), [['openspec/design.md', 4], ['internal/a.go', 2]]);
+  assert.match(before.comments[1].body, /^#2 · \*\*blocking\*\* · for the implementer · \*\*bug\*\*\n\n```text\nProblem: p/);
+  assert.match(before.body, /\| 2 \| \*\*blocking\*\* \| implementer \| `a test passes without the check` \| \[`a\.go:2`\]\(https:\/\/github\.com\/o\/r\/blob\/b{40}\/internal\/a\.go#L2\) \|/);
+  assert.match(after.body, /\[`a\.go:2`\]\(https:\/\/github\.com\/o\/r\/pull\/1#discussion_r2\)/);
+  assert.match(after.body, /\[`design\.md:4`\]\(https:\/\/github\.com\/o\/r\/pull\/1#discussion_r1\)/);
+  assert.doesNotMatch(after.body, /Findings without a comment/);
+  noRounds(after.body);
+  for (const c of after.comments) noRounds(c.body);
 });
 
-test('renderFinal puts an unchanged file\'s earlier finding on its line', () => {
+// A finding whose line is not in the diff, or whose file changed after it was found, cannot be put
+// on its line: it goes in the body, still in the table.
+test('renderFinal puts in the body the findings it cannot put on their line', () => {
   // Setup
-  const s = state({ findings: [design({ path: 'design.md', line: 4, round: 1 })] });
+  const s = state({ findings: [bug({ path: 'internal/a.go', line: 9, round: 1 }), bug({ path: 'internal/b.go', line: 3, problem: 'not in diff' })] });
   // SUT
-  const { comments } = render(s, { commentable: new Map([['design.md', new Set([4])]]), unchangedSince: () => true });
+  const { body, comments } = render(s, { commentable: new Map([['internal/a.go', new Set([9])]]) });
   // Assert
-  assert.equal(comments.length, 1);
+  assert.equal(comments.length, 0);
+  assert.match(body, /\*\*Findings without a comment on the code\*\*/);
+  assert.match(body, /Near line 9: the file changed after this was found\./);
+  assert.match(body, /Problem: not in diff/);
+  noRounds(body);
 });
 
 test('renderFinal shows the question of a blocked implementer in a code block', () => {
@@ -87,15 +100,37 @@ test('renderFinal shows the question of a blocked implementer in a code block', 
   // SUT
   const { body } = render(s);
   // Assert
-  assert.match(body, /\*\*Implementer, round 2\*\*: `BLOCKED`\n\n```text\nSTATUS: BLOCKED\n@shodo which limit\?\n```/);
+  assert.match(body, /\*\*Implementer\*\*: `BLOCKED`\n\n```text\nSTATUS: BLOCKED\n@shodo which limit\?\n```/);
 });
 
-test('renderFinal of a complete run says to archive', () => {
+// Only what is left to fix: the report of an implementer that finished, the rejected findings and
+// what each round did go to the job summary.
+test('renderFinal leaves out the finished report and the rejected findings, which go to the job summary', () => {
+  // Setup
+  const rejected = [{ category: 'bug', pass: 'code', problem: 'wrong', reason: 'not so', evidence: 'docs' }];
+  const s = state({ next: 'complete', verdict: 'approve', rejected });
   // SUT
-  const { body } = render(state({ next: 'complete', verdict: 'approve' }));
+  const { body } = render(s);
+  const details = renderRunDetails(s, safeText('', new Set()));
   // Assert
   assert.match(body, /COMPLETE/);
   assert.match(body, /add `factory:archive`/);
+  assert.doesNotMatch(body, /fixed 1 and 2|rejected|not so/);
+  noRounds(body);
+  assert.match(details, /round 1 \(`aaaaaaa`\): implementer `DONE`, 3 blocking for the implementer, 1 for you, 0 minor/);
+  assert.match(details, /fixed 1 and 2/);
+  assert.match(details, /Rejected because: not so/);
+});
+
+test('commentLinks maps each comment to its finding number', () => {
+  // SUT
+  const links = commentLinks([
+    { body: '#2 · minor · for the implementer', html_url: 'https://github.com/o/r/pull/1#discussion_r2' },
+    { body: 'someone else', html_url: 'https://github.com/o/r/pull/1#discussion_r3' },
+    { body: '#4 · minor', html_url: 'javascript:alert(1)' },
+  ]);
+  // Assert
+  assert.deepEqual([...links], [[2, 'https://github.com/o/r/pull/1#discussion_r2']]);
 });
 
 test('firstFailure names the first failed job and its failed step, not a step allowed to fail', () => {
@@ -110,12 +145,13 @@ test('firstFailure names the first failed job and its failed step, not a step al
   assert.equal(firstFailure([{ name: 'x', conclusion: 'success' }]), null);
 });
 
-test('renderFailure names the round, job and step', () => {
+test('renderFailure names the job and step, without the round', () => {
   // SUT
-  const body = renderFailure({ change: 'add-x', failedRound: 2, failure: { job: 'round-2 / implement', step: 'make `check`' }, runUrl: 'https://x/runs/1' });
+  const body = renderFailure({ change: 'add-x', failure: { job: 'round 2 / implement', step: 'make `check`' }, runUrl: 'https://x/runs/1' });
   // Assert
   assert.match(body, /FAILED/);
-  assert.match(body, /Round 2 failed at `round-2 \/ implement`, step `make check`\./);
+  assert.match(body, /The run failed at `implement`, step `make check`\./);
+  noRounds(body);
 });
 
 test('factoryThreads picks the open threads the workflow bot started', () => {
@@ -126,17 +162,17 @@ test('factoryThreads picks the open threads the workflow bot started', () => {
   assert.deepEqual(factoryThreads(threads, 'github-actions'), ['a']);
 });
 
-// The implementer had no round left: minor findings alone do not need a person.
+// Minor findings left after the last round do not need a person.
 test('a last round that leaves only minor findings ends the run complete', () => {
   // Setup
   const minorLeft = { category: 'test-useless', severity: 'minor', title: 't', requirement: '', problem: 'p', fix: 'f', pass: 'tests', round: 2 };
   const s = state({ round: 2, next: 'implement', ifLast: 'complete', findings: [minorLeft] });
   // SUT
   const outcome = decideOutcome({ state: s });
-  const why = finalReason(s, 2);
+  const why = finalReason(s);
   // Assert
   assert.equal(outcome.title, 'COMPLETE');
-  assert.match(why, /no blocking findings\. 1 minor finding\(s\) do not block\. The implementer had no round left for them \(2 of 2\)\./);
+  assert.equal(why, '**Why:** no blocking findings. 1 minor finding(s) do not block.');
   assert.equal(decideOutcome({ state: { ...s, ifLast: 'needs-human' } }).title, 'NEEDS HUMAN');
 });
 

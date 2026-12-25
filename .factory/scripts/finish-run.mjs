@@ -16,12 +16,14 @@
 // What it does:
 //   - a run whose rounds all concluded: hides the factory's earlier reviews, their line comments
 //     and its failure comments as outdated, and resolves the threads they started (they belong to
-//     a state of the branch the new review replaces), so that only the new review is in view; then
-//     posts the review of the
-//     last round's state: the verdict and why, a table of the open findings, a comment on the line
-//     of each one (when the line is in the diff and its file has not changed since the round that
-//     found it), what the implementer said when it did not finish, and one line per round;
-//   - a run where a round failed: a comment naming the job and step that failed, no review;
+//     a state of the branch the new review replaces), so that only the new review is in view. Then
+//     posts the review of the last round's state, only what is left to fix: why the run ended, a
+//     summary table linking to a comment on the code for each finding (on its line, when the line
+//     is in the diff and the file has not changed since the finding was found; otherwise in the
+//     body), what the implementer said when it did not finish, the checks and the cost. It never
+//     mentions rounds: how many the agents made is their business. What each round did, the
+//     implementer's last report and the findings the verification rejected go to the job summary;
+//   - a run that failed: a comment naming the job and step that failed, no review;
 //   - then the labels: factory:ready (and the labels of an earlier run) come off, factory:complete
 //     or factory:needs-human goes on.
 // The labels and the review are set with GITHUB_TOKEN: GitHub starts no workflow for their events.
@@ -35,9 +37,9 @@ import { readFileSync, appendFileSync, existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { git, gitRaw } from './lib/git.mjs';
 import { logError, logSafe } from './lib/log.mjs';
-import { fence } from './lib/text.mjs';
+import { fence, wrap } from './lib/text.mjs';
 import {
-  commentableLines, sortFindings, findingsTable, renderFinding, renderRejected, foldComments, limitBody, safeText,
+  commentableLines, sortFindings, renderRejected, foldComments, limitBody, safeText, forWhom,
   isForAPerson, CHECK_TITLES,
 } from './lib/review.mjs';
 import { publicTokens } from './lib/public-tokens.mjs';
@@ -66,17 +68,15 @@ export function decideOutcome({ state, failedRound }) {
   return { title: 'NEEDS HUMAN', label: LABEL_NEEDS_HUMAN };
 }
 
-// Why the run ended as it did, in one line.
-export function finalReason(state, rounds) {
+// Why the run ended as it did, in one line. The rounds are the agents' business: the line says what
+// is left, never in which round it was found or how many rounds the run made.
+export function finalReason(state) {
   const blocking = state.findings.filter(isBlocking);
   const forYou = blocking.filter(isForAPerson).length;
   const forImplementer = blocking.length - forYou;
   const minor = state.findings.length - blocking.length;
   const minorText = minor > 0 ? ` ${minor} minor finding(s) do not block.` : '';
-  if (endsComplete(state)) {
-    const noRound = state.next === 'implement' ? ` The implementer had no round left for them (${state.round} of ${rounds}).` : '';
-    return `**Why:** no blocking findings.${minorText}${noRound}`;
-  }
+  if (endsComplete(state)) return `**Why:** no blocking findings.${minorText}`;
   const reasons = [];
   const status = state.implementer?.status;
   if (state.implement && status === 'BLOCKED') reasons.push('the implementer is blocked and asks a question (below)');
@@ -89,28 +89,17 @@ export function finalReason(state, rounds) {
   } else if (state.verdict === null) reasons.push(`${state.missing} review pass(es) left no usable result`);
   if (state.failed.length > 0) reasons.push(`${state.failed.map((c) => `\`${CHECK_TITLES[c.name]}\``).join(' and ')} failed`);
   if (forYou > 0) reasons.push(`${forYou} blocking finding(s) for you`);
-  if (forImplementer > 0) reasons.push(`${forImplementer} blocking finding(s) for the implementer`);
+  if (forImplementer > 0) reasons.push(`${forImplementer} blocking finding(s) the implementer did not fix`);
   if (state.openTasks) reasons.push(`${state.openTasks} task(s) still open`);
   if (state.unexplained > 0 && incomplete.length === 0) reasons.push(`${state.unexplained} pass(es) asked for changes with findings that could not be read`);
-  const exhausted = state.next === 'implement' ?` after the last round (${state.round} of ${rounds})` : '';
-  return `**Why:** ${reasons.join('; ') || 'the review asks for changes'}${exhausted}.${minorText}`;
+  return `**Why:** ${reasons.join('; ') || 'the review asks for changes'}.${minorText}`;
 }
 
-// One line per round: what the implementer reported and what blocked after the review.
-export function roundsLine(state, rounds) {
-  const parts = state.history.map((h) => {
-    const bits = [];
-    if (h.implementer) bits.push(`implementer \`${h.implementer.status ?? 'no status'}\``);
-    if (h.review) {
-      const unusable = (h.review.incomplete ?? []).filter((pass) => PASS_TITLES[pass]);
-      bits.push(`${h.review.forImplementer} blocking for the implementer, ${h.review.forYou} for you${h.review.failed.length > 0 ? `, ${h.review.failed.length} check(s) failed` : ''}${unusable.length > 0 ? `, no usable result from ${unusable.map((pass) => PASS_TITLES[pass]).join(', ')}` : ''}`);
-    }
-    else bits.push('no review');
-    return `round ${h.round}: ${bits.join(', ')}`;
-  });
+// What the run cost, all rounds together.
+export function costLine(state) {
   const implementer = state.history.reduce((sum, h) => sum + (h.implementer?.cost ?? 0), 0);
   const review = state.history.reduce((sum, h) => sum + (h.review?.cost ?? 0), 0);
-  return `Rounds: ${state.round} of ${rounds} (${parts.join('; ')}). Cost ${usd(implementer + review)} (implementer ${usd(implementer)}, review ${usd(review)}).`;
+  return `Cost ${usd(implementer + review)} (implementer ${usd(implementer)}, review ${usd(review)}).`;
 }
 
 const NEXT_STEP = {
@@ -118,56 +107,126 @@ const NEXT_STEP = {
   'NEEDS HUMAN': 'Next: decide on the findings for you, update the change if needed, then add `factory:ready` to start a new run from scratch; or fix by hand and add `factory:archive`.',
 };
 
-// The review to post: { body, comments }. A finding becomes a comment on its line when that line
-// is in the diff (`commentable`) and its file has not changed since the round that found it
-// (`unchangedSince(commit, path)`); otherwise it goes in the body, with the round's commit.
-export function renderFinal({ state, rounds, outcome, safe, commentable, unchangedSince, change, model, runUrl }) {
-  const findings = sortFindings(state.findings);
+// One finding, as a comment on the code or in the body. Agent text only inside the code block.
+export function renderFindingText(finding, safe, nearLine) {
+  const lines = [];
+  if (nearLine) lines.push(`Near line ${finding.line}: the file changed after this was found.`);
+  if (finding.requirement) lines.push(`Requirement: ${finding.requirement}`);
+  lines.push(`Problem: ${finding.problem}`);
+  if (finding.fix) lines.push(`Fix: ${finding.fix}`);
+  const severity = finding.severity === 'minor' ? 'minor' : '**blocking**';
+  return `#${finding.number} · ${severity} · for ${forWhom(finding)} · **${finding.category}**\n\n${fence(wrap(safe(lines.join('\n'))))}`;
+}
+
+// Where a finding goes: a comment on its line when that line is in the diff and the file has not
+// changed since the commit the finding was found on (`unchangedSince`); otherwise in the body.
+// { comments: [{ number, path, line, side, body }], inBody: [finding] }.
+export function placeFindings({ findings, state, commentable, unchangedSince }) {
   const commitOf = new Map(state.history.map((h) => [h.round, h.commit]));
   const comments = [];
-  const elsewhere = [];
+  const inBody = [];
   for (const finding of findings) {
     const foundAt = commitOf.get(finding.round) ?? state.commit;
     const stillThere = foundAt === state.commit || (finding.path && unchangedSince(foundAt, finding.path));
     if (finding.path && finding.line && stillThere && commentable.get(finding.path)?.has(finding.line)) {
-      comments.push({ path: finding.path, line: finding.line, side: 'RIGHT', body: renderFinding(finding, safe, false) });
+      comments.push({ number: finding.number, path: finding.path, line: finding.line, side: 'RIGHT' });
     } else {
-      const asOf = foundAt !== state.commit ? ` (as of round ${finding.round}, \`${foundAt.slice(0, 7)}\`)` : '';
-      elsewhere.push(`${renderFinding(finding, safe, true)}${asOf ? `\n\nLine${asOf}.` : ''}`);
+      inBody.push({ ...finding, nearLine: Boolean(finding.path && finding.line && !stillThere) });
     }
   }
+  return { comments, inBody };
+}
+
+// A link's text: the file name and line, in a code span. The full path is in the link and in the
+// comment.
+function placeText(finding) {
+  const name = String(finding.path).split('/').pop().replace(/[`\r\n]/g, '');
+  return `\`${name}${finding.line ? `:${finding.line}` : ''}\``;
+}
+
+// The link to a finding: its comment on the code (`links`, by number, once posted), or the line of
+// the file in the reviewed commit.
+function placeLink(finding, links, blobUrl) {
+  if (!finding.path) return '';
+  const url = links.get(finding.number) ?? `${blobUrl}/${finding.path.split('/').map(encodeURIComponent).join('/')}${finding.line ? `#L${finding.line}` : ''}`;
+  return `[${placeText(finding)}](${url})`;
+}
+
+// The summary table: every finding left, with the link to its comment.
+export function summaryTable(findings, safe, links, blobUrl) {
+  if (findings.length === 0) return [];
+  const rows = findings.map((f) => {
+    const title = f.title || (f.problem.length > 100 ? `${f.problem.slice(0, 99)}…` : f.problem);
+    const severity = f.severity === 'minor' ? 'minor' : '**blocking**';
+    const who = isForAPerson(f) ? '**you**' : 'implementer';
+    const text = safe(title).replace(/[`\s]+/g, ' ').replace(/\|/g, '\\|').trim();
+    return `| ${f.number} | ${severity} | ${who} | \`${text}\` | ${placeLink(f, links, blobUrl)} |`;
+  });
+  return ['| # | Severity | For | Problem | Where |', '|---|---|---|---|---|', ...rows, ''];
+}
+
+// The review to post: { body, comments }. Only what is left to fix: a summary table with a link to
+// each finding's comment on the code (`links`: comment URLs by finding number, known once the
+// review is posted; until then the links go to the lines of the files), the findings that could not
+// be put on a line, and the checks. Nothing about rounds.
+export function renderFinal({ state, outcome, safe, commentable, unchangedSince, change, model, runUrl, blobUrl, links = new Map() }) {
+  const findings = sortFindings(state.findings);
+  const { comments, inBody } = placeFindings({ findings, state, commentable, unchangedSince });
+  const byNumber = new Map(findings.map((f) => [f.number, f]));
   const parts = [
     `### Factory \`${change}\`: ${outcome.title}`,
     '',
-    finalReason(state, rounds),
+    finalReason(state),
     '',
-    ...findingsTable(findings, safe),
+    ...summaryTable(findings, safe, links, blobUrl),
     NEXT_STEP[outcome.title],
     '',
   ];
   if (state.implementer && state.implementer.status !== 'DONE') {
-    parts.push(`**Implementer, round ${state.round}**: \`${state.implementer.status ?? 'no status'}\``, '', fence(safe(state.implementer.report || '(no report)')), '');
-  } else if (state.implementer?.report) {
-    parts.push(`<details><summary>Implementer's report, round ${state.round}</summary>`, '', fence(safe(state.implementer.report)), '', '</details>', '');
+    parts.push(`**Implementer**: \`${state.implementer.status ?? 'no status'}\``, '', fence(safe(state.implementer.report || '(no report)')), '');
   }
-  parts.push(
-    roundsLine(state, rounds),
-    '',
-    `Run [${runUrl.split('/').pop()}](${runUrl}), model \`${String(model).replace(/[`\r\n|]/g, '')}\`, commit \`${state.commit.slice(0, 7)}\`.`,
-    '',
-  );
   if (state.review) {
     parts.push(...state.checks.map((c) => `- \`${CHECK_TITLES[c.name]}\`: ${c.exit === 0 ? 'passed' : Number.isInteger(c.exit) ? `failed (exit ${c.exit})` : 'did not run'}`), '');
-    if (state.verificationError) parts.push(`Verification gave no usable result (${state.verificationError}): the findings of round ${state.round} are not verified.`, '');
+    if (state.verificationError) parts.push(`Verification gave no usable result (${state.verificationError}): the last findings are not verified.`, '');
   }
   for (const check of state.failed) {
     parts.push(`**\`${CHECK_TITLES[check.name]}\` failed**: the end of its log`, '', fence(safe(check.log || '(no output)')), '');
   }
-  if (elsewhere.length > 0) parts.push('**Findings not on a line of the diff**', '', ...elsewhere.flatMap((f) => [f, '']));
-  if (state.rejected.length > 0) {
-    parts.push(`<details><summary>Findings rejected by verification in round ${state.round}</summary>`, '', ...state.rejected.flatMap((f) => [renderRejected(f, safe), '']), '</details>', '');
+  if (inBody.length > 0) {
+    parts.push('**Findings without a comment on the code**', '', ...inBody.flatMap((f) => [`${renderFindingText(f, safe, f.nearLine)}${f.path ? `\n\nIn ${placeLink(f, new Map(), blobUrl)}.` : ''}`, '']));
   }
-  return { body: limitBody(parts.join('\n')), comments };
+  parts.push(`${costLine(state)} Run [${runUrl.split('/').pop()}](${runUrl}), model \`${String(model).replace(/[`\r\n|]/g, '')}\`, commit \`${state.commit.slice(0, 7)}\`.`, '');
+  return {
+    body: limitBody(parts.join('\n')),
+    comments: comments.map((c) => ({ path: c.path, line: c.line, side: c.side, body: renderFindingText(byNumber.get(c.number), safe, false) })),
+  };
+}
+
+// The comment URLs by finding number, from the review's comments as GitHub returns them: each
+// comment starts with "#<number> ·".
+export function commentLinks(comments) {
+  const links = new Map();
+  for (const c of comments) {
+    const match = /^#(\d+) · /.exec(String(c.body ?? ''));
+    if (match && typeof c.html_url === 'string' && c.html_url.startsWith('https://')) links.set(Number(match[1]), c.html_url);
+  }
+  return links;
+}
+
+// What the run looked at and rejected, for the job summary only: not for the pull request, which
+// shows only what is left to fix.
+export function renderRunDetails(state, safe) {
+  const lines = ['### Run details', ''];
+  for (const h of state.history) {
+    const bits = [];
+    if (h.implementer) bits.push(`implementer \`${h.implementer.status ?? 'no status'}\``);
+    if (h.review) bits.push(`${h.review.forImplementer} blocking for the implementer, ${h.review.forYou} for you, ${h.review.minor} minor`);
+    lines.push(`- round ${h.round} (\`${String(h.commit).slice(0, 7)}\`): ${bits.join(', ') || 'no review'}`);
+  }
+  lines.push('');
+  if (state.implementer?.report) lines.push('**Implementer\'s last report**', '', fence(safe(state.implementer.report)), '');
+  if (state.rejected.length > 0) lines.push('**Findings rejected by the last verification**', '', ...state.rejected.flatMap((f) => [renderRejected(f, safe), '']));
+  return `${lines.join('\n')}\n`;
 }
 
 // The first job of the run that failed, and its first failed step: { job, step }, or null.
@@ -182,14 +241,15 @@ export function firstFailure(jobs) {
 
 // The comment for a run that failed. Job and step names come from the Actions API: the workflow's
 // own names, shown in code spans all the same.
-export function renderFailure({ change, failedRound, failure, runUrl }) {
-  const name = (text) => `\`${String(text).replace(/[`\r\n]/g, '')}\``;
+// The job's name without its round ("round 2 / implement" is "implement"): rounds are the agents'
+// business.
+export function renderFailure({ change, failure, runUrl }) {
+  const name = (text) => `\`${String(text).replace(/^round \d+ \/ /, '').replace(/[`\r\n]/g, '')}\``;
   const where = failure ? ` at ${name(failure.job)}${failure.step ? `, step ${name(failure.step)}` : ''}` : '';
-  const round = failedRound ? `Round ${failedRound} failed${where}.` : `The run failed${where} before any round concluded.`;
   return [
     `### Factory \`${change}\`: FAILED`,
     '',
-    `${round} Commits pushed by earlier rounds stay on the branch; nothing was reviewed after the failure. See the [run](${runUrl}).`,
+    `The run failed${where}. Commits it pushed before the failure stay on the branch; nothing was reviewed after it. See the [run](${runUrl}).`,
     '',
     'Next: look at the run, then add `factory:ready` to start again from scratch.',
     '',
@@ -306,7 +366,6 @@ async function main() {
   const env = process.env;
   const repo = env.GITHUB_REPOSITORY;
   const pr = Number(env.PR);
-  const rounds = Number(env.ROUNDS);
   const lastRound = Number(env.LAST_ROUND);
   const failedRound = env.FAILED_ROUND ? Number(env.FAILED_ROUND) : null;
   const runUrl = `${env.GITHUB_SERVER_URL}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`;
@@ -316,7 +375,7 @@ async function main() {
 
   if (outcome.title === 'FAILED') {
     const { jobs } = await github(`/repos/${repo}/actions/runs/${env.GITHUB_RUN_ID}/jobs?per_page=100`, env.TOKEN);
-    const body = renderFailure({ change: env.CHANGE, failedRound, failure: firstFailure(jobs), runUrl });
+    const body = renderFailure({ change: env.CHANGE, failure: firstFailure(jobs), runUrl });
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, body);
     await github(`/repos/${repo}/issues/${pr}/comments`, env.TOKEN, { method: 'POST', body: JSON.stringify({ body }) });
   } else {
@@ -330,10 +389,12 @@ async function main() {
         return false;
       }
     };
-    const { body, comments } = renderFinal({
-      state, rounds, outcome, safe, commentable: commentableLines(diff), unchangedSince, change: env.CHANGE, model: env.MODEL ?? '', runUrl,
+    const blobUrl = `${env.GITHUB_SERVER_URL}/${repo}/blob/${state.commit}`;
+    const render = (links) => renderFinal({
+      state, outcome, safe, commentable: commentableLines(diff), unchangedSince, change: env.CHANGE, model: env.MODEL ?? '', runUrl, blobUrl, links,
     });
-    if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, foldComments(body, comments));
+    const { body, comments } = render(new Map());
+    if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${foldComments(body, comments)}\n${renderRunDetails(state, safe)}`);
     // Tidying only: a failure here must not keep the review from being posted.
     try {
       const hidden = await hideFactoryPosts(repo, pr, env.TOKEN);
@@ -350,12 +411,25 @@ async function main() {
     const post = (payload) => github(`/repos/${repo}/pulls/${pr}/reviews`, env.TOKEN, {
       method: 'POST', body: JSON.stringify({ commit_id: state.commit, event: 'COMMENT', ...payload }),
     });
+    let review;
     try {
-      await post({ body, comments });
+      review = await post({ body, comments });
     } catch (err) {
       if (comments.length === 0) throw err;
       console.log(`::warning::posting the line comments failed (${logSafe(err.message)}): posting them in the review body`);
-      await post({ body: foldComments(body, comments) });
+      review = await post({ body: foldComments(body, comments) });
+      comments.length = 0;
+    }
+    // The table links to the comments, whose URLs exist only now. A failure here leaves the links
+    // to the lines of the files.
+    if (comments.length > 0) {
+      try {
+        const posted = await github(`/repos/${repo}/pulls/${pr}/reviews/${review.id}/comments?per_page=100`, env.TOKEN);
+        const linked = render(commentLinks(posted));
+        await github(`/repos/${repo}/pulls/${pr}/reviews/${review.id}`, env.TOKEN, { method: 'PUT', body: JSON.stringify({ body: linked.body }) });
+      } catch (err) {
+        console.log(`::warning::linking the table to the comments failed: ${logSafe(err.message)}`);
+      }
     }
     console.log(`posted the review: ${outcome.title}, ${comments.length} line comment(s)`);
   }
