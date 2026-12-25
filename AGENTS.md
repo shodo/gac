@@ -157,7 +157,11 @@ Every test:
   comments go in the loop body;
 - tests gac's code, not Go: never write a test that only checks a guarantee of the language or
   the standard library (for example that two `errors.New` sentinels do not match with
-  `errors.Is`).
+  `errors.Is`);
+- fails when the behaviour it claims to verify is removed. Assert on what only that behaviour
+  produces (the specific error or message, the state left unchanged after an earlier valid step),
+  not only on an outcome that another path also produces, and do not add checks that pass for any
+  implementation.
 
 For every `*app.Error` a use case can return, a test checks that its public message does not
 contain the value received.
