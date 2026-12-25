@@ -10,7 +10,7 @@ import { readPassReviews, numberedFindings } from './prepare-verification.mjs';
 const message = (review) => `\`\`\`json\n${JSON.stringify(review)}\n\`\`\``;
 const finding = (problem, extra = {}) => ({ category: 'bug', problem, ...extra });
 
-// The verdicts point at findings by number: the numbering must be the publish job's merge order.
+// The verdicts point at findings by number: the numbering must be the conclude job's merge order.
 test('numberedFindings numbers the merged findings in pass order, duplicates dropped', () => {
   // Setup
   const reviews = {

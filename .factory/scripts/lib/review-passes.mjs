@@ -1,9 +1,12 @@
 // The focused passes of a review, each run by its own agent with its own part of the prompt
-// (.factory/prompts/reviewer-passes/<pass>.md). Some always run; a layer pass runs only when the
-// change touches a production file of its layer. In this order in the review, and the first pass
-// keeps a finding that two passes report.
+// (.factory/prompts/reviewer-passes/<pass>.md). In the first round of a run, some always run and a
+// layer pass runs only when the change touches a production file of its layer (decidePasses). In
+// the later rounds only the fixes pass runs: it checks the findings the implementer was asked to
+// fix and the diff of its fixes (FIX_PASSES). In this order in the review, and the first pass keeps
+// a finding that two passes report.
 
-export const PASSES = ['spec', 'domain', 'app', 'persistence', 'api', 'code', 'concurrency', 'tests'];
+export const PASSES = ['spec', 'domain', 'app', 'persistence', 'api', 'code', 'concurrency', 'tests', 'fixes'];
+export const FIX_PASSES = ['fixes'];
 
 export const PASS_TITLES = {
   spec: 'specs and design',
@@ -14,6 +17,7 @@ export const PASS_TITLES = {
   code: 'other code',
   concurrency: 'concurrency and data integrity',
   tests: 'tests',
+  fixes: 'fixes',
 };
 
 const ALWAYS = new Set(['spec', 'concurrency', 'tests']);

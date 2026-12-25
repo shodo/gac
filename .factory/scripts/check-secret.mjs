@@ -8,7 +8,7 @@
 //
 // This catches an accidental leak, not a determined agent, which could encode the key any way it
 // likes or send it over the network while its tests run: the real protections are the spend cap
-// and rotating the key. Both jobs of factory-implement.yml run it; the push job's run, on the
+// and rotating the key. The implement and push jobs of factory-round.yml run it; the push job's run, on the
 // exact commits it pushes, is the one that counts.
 
 import { pathToFileURL } from 'node:url';

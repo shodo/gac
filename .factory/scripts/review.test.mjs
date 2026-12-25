@@ -1,12 +1,15 @@
-// Tests for publish-review.mjs. Run with: node --test '.factory/scripts/*.test.mjs'
+// Tests for lib/review.mjs, and for the review that a run of one round posts (concludeReview, then
+// conclude-round.mjs and finish-run.mjs). Run with: node --test '.factory/scripts/*.test.mjs'
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  sortFindings, verdictReason, forWhom,
+  sortFindings, forWhom, concludeReview, safeText,
   extractJson, validPath, parseReview, commentableLines, unquotePath, unexamined, failedChecks, applyOutcomes, decideVerdict,
-  buildReview, foldComments, filesForPass, mergeFindings, isTestFile, parseVerdicts, applyVerdicts, renderFinding,
-} from './publish-review.mjs';
+  foldComments, filesForPass, mergeFindings, isTestFile, parseVerdicts, applyVerdicts, renderFinding,
+} from './lib/review.mjs';
+import { concludeRound } from './conclude-round.mjs';
+import { renderFinal, decideOutcome } from './finish-run.mjs';
 
 const KEY = 'zen-key-0123456789abcdefghijklmnop';
 const PASSED = [{ name: 'make-check', exit: 0, log: '' }, { name: 'service-test', exit: 0, log: '' }];
@@ -15,11 +18,21 @@ const message = (review) => `Done.\n\n\`\`\`json\n${JSON.stringify(review)}\n\`\
 const OK = { 'make-check': 'success', 'service-test': 'success' };
 // A pass that found nothing.
 const clean = (examined = []) => ({ steps: 2, cost_usd: 0.01, checks: PASSED, message: message({ verdict: 'approve', summary: 'clean', examined, findings: [] }) });
+// The review a run of one round, with no implementer, posts: concludeReview, the round's state,
+// then the final review. { body, comments, verdict, outcome }.
+const reviewOf = ({ reviews, passes, verification, outcomes = OK, commentable = new Map(), changedFiles = [], key = '', keep = new Set() }) => {
+  const outcome = concludeReview({ reviews, passes, verification, outcomes, changedFiles });
+  const state = concludeRound({ round: 1, implement: false, review: true, commit: 'c'.repeat(40), base: 'b'.repeat(40), implementer: null, openTasks: 0, outcome, previous: null });
+  const { body, comments } = renderFinal({
+    state, rounds: 1, outcome: decideOutcome({ state }), safe: safeText(key, keep), commentable, unchangedSince: () => true,
+    change: 'add-x', model: 'opencode/m', runUrl: 'https://github.com/o/r/actions/runs/7',
+  });
+  return { body, comments, verdict: outcome.verdict, outcome };
+};
 // A review where `review` is the code pass and the other passes found nothing.
-const build = (review, extra = {}) => buildReview({
+const build = (review, extra = {}) => reviewOf({
   reviews: { spec: clean(), code: review, concurrency: clean(), tests: clean(), ...(extra.reviews ?? {}) },
   passes: ['spec', 'code', 'concurrency', 'tests'],
-  outcomes: OK, commentable: new Map(), change: 'add-x', model: 'opencode/m', runUrl: 'https://github.com/o/r/actions/runs/7',
   ...Object.fromEntries(Object.entries(extra).filter(([k]) => k !== 'reviews')),
 });
 
@@ -134,7 +147,7 @@ test('decideVerdict approves only when every pass gave a clean review', () => {
   assert.equal(decideVerdict([{ error: 'x' }], []), null);
 });
 
-test('buildReview puts findings on diff lines as comments, the others in the body', () => {
+test('the review puts findings on diff lines as comments, the others in the body', () => {
   // Setup
   const review = {
     steps: 12,
@@ -149,11 +162,11 @@ test('buildReview puts findings on diff lines as comments, the others in the bod
   assert.deepEqual(comments.map((c) => [c.path, c.line, c.side]), [['a.go', 2, 'RIGHT']]);
   assert.match(comments[0].body, /\*\*bug\*\* · other code pass/);
   assert.match(body, /Where: a\.go:99/);
-  assert.match(body, /REQUEST CHANGES/);
+  assert.match(body, /NEEDS HUMAN/);
 });
 
 // The body names the failed check and shows the end of its log, whatever the agents said.
-test('buildReview reports a failed check with its log', () => {
+test('the review reports a failed check with its log', () => {
   // Setup
   const review = {
     checks: [{ name: 'make-check', exit: 0, log: '' }, { name: 'service-test', exit: 1, log: '--- FAIL: TestStore' }],
@@ -168,14 +181,14 @@ test('buildReview reports a failed check with its log', () => {
 });
 
 // Agent text never leaks the key or a token-like word, unless the word is public (kept).
-test('buildReview redacts agent text but keeps public words, and leaves out the key', () => {
+test('the review redacts agent text but keeps public words, and leaves out the key', () => {
   // Setup
   const review = {
     checks: PASSED,
     message: message({
       verdict: 'request_changes',
-      summary: `TestAttributesRejectTooMany fails; secretlookingtoken1234567890 and ${KEY}`,
-      findings: [finding({ problem: 'TestAttributesRejectTooMany ignores secretlookingtoken1234567890' })],
+      summary: 's',
+      findings: [finding({ problem: 'TestAttributesRejectTooMany ignores secretlookingtoken1234567890' }), finding({ problem: `the key ${KEY} is logged` })],
     }),
   };
   // SUT
@@ -187,40 +200,40 @@ test('buildReview redacts agent text but keeps public words, and leaves out the 
   assert.match(body, /TestAttributesRejectTooMany ignores \[redacted\]/);
 });
 
-test('buildReview reports a pass whose message holds no review, and calls the review incomplete', () => {
+test('the review reports a pass whose message holds no review, and calls the review incomplete', () => {
   // SUT
   const { body, verdict, comments } = build({ checks: PASSED, message: 'I could not finish.' });
   // Assert
   assert.equal(verdict, null);
   assert.equal(comments.length, 0);
-  assert.match(body, /INCOMPLETE/);
-  assert.match(body, /\*\*other code\*\*\n\nNo usable result/);
+  assert.match(body, /NEEDS HUMAN/);
+  assert.match(body, /1 review pass\(es\) left no usable result/);
 });
 
 // A pass whose job failed leaves no review.json: the review says so.
-test('buildReview reports a missing pass', () => {
+test('the review reports a missing pass', () => {
   // SUT
-  const { body, verdict } = buildReview({
+  const { verdict, outcome } = reviewOf({
     reviews: { spec: clean(), code: clean(), tests: clean() },
     passes: ['spec', 'code', 'concurrency', 'tests'],
-    outcomes: OK, commentable: new Map(), change: 'add-x', model: 'm', runUrl: 'https://x/runs/1',
   });
   // Assert
   assert.equal(verdict, null);
-  assert.match(body, /\| concurrency and data integrity \| - \| - \| no result \|/);
-  assert.match(body, /the pass left no result/);
+  assert.equal(outcome.missing, 1);
+  assert.equal(outcome.passes.find((p) => p.pass === 'concurrency').error, 'the pass left no result');
 });
 
-test('buildReview approves when every pass is clean, and adds up steps and cost', () => {
+test('the review approves when every pass is clean, and adds up steps and cost', () => {
   // SUT
   const { body, verdict } = build(clean());
   // Assert
   assert.equal(verdict, 'approve');
-  assert.match(body, /\| \*\*total\*\* \| 8 \| \$0\.0400 \| 0 \|/);
+  assert.match(body, /COMPLETE/);
+  assert.match(body, /Cost \$0\.04 \(implementer \$0\.00, review \$0\.04\)/);
 });
 
 // Agent text cannot break out of its code block to render a mention or a link.
-test('buildReview keeps agent text inside code blocks', () => {
+test('the review keeps agent text inside code blocks', () => {
   // Setup
   const review = { checks: PASSED, message: message({ verdict: 'request_changes', summary: 's', findings: [finding({ problem: '```\n@shodo [x](https://evil)' })] }) };
   // SUT
@@ -256,7 +269,7 @@ test('applyOutcomes marks a check without outcome as not run', () => {
 });
 
 // The implementer may not change the specs: a design finding must say it is for a person.
-test('buildReview marks design findings for a person', () => {
+test('the review marks design findings for a person', () => {
   // Setup
   const spec = {
     checks: PASSED,
@@ -329,27 +342,25 @@ test('mergeFindings drops a finding repeated at the same place and category', ()
 });
 
 // A binary file has no +++ header: it must still count as a file to read.
-test('buildReview counts the code pass files from the changed files, not from the patch', () => {
+test('the review counts the code pass files from the changed files, not from the patch', () => {
   // Setup
   const review = { checks: PASSED, message: message({ verdict: 'approve', summary: 's', examined: ['a.go'], findings: [] }) };
   // SUT
-  const { body } = build(review, { commentable: new Map([['a.go', new Set()]]), changedFiles: ['a.go', 'logo.png'] });
+  const { outcome } = build(review, { commentable: new Map([['a.go', new Set()]]), changedFiles: ['a.go', 'logo.png'] });
   // Assert
-  assert.match(body, /\| other code \| - \| - \| 0 \| 1 of 2 \|/);
-  assert.match(body, /logo\.png/);
+  assert.deepEqual(outcome.passes.find((p) => p.pass === 'code').unread, ['logo.png']);
 });
 
 // A pass that skipped files must show it, so that a short review is not taken for a clean one.
-test('buildReview shows per pass how many of its files were read in full', () => {
+test('the review shows per pass how many of its files were read in full', () => {
   // Setup
   const changedFiles = ['a.go', 'a_test.go', 'b_test.go', 'openspec/changes/add-x/specs/x.md'];
   const tests = clean(['a_test.go']);
   // SUT
-  const { body } = build(clean(['a.go']), { changedFiles, reviews: { tests } });
+  const { outcome } = build(clean(['a.go']), { changedFiles, reviews: { tests } });
   // Assert
-  assert.match(body, /\| other code \| 2 \| \$0\.0100 \| 0 \| 1 of 1 \|/);
-  assert.match(body, /\| tests \| 2 \| \$0\.0100 \| 0 \| 1 of 2 \|/);
-  assert.match(body, /did not read in full:\n\n```text\nb_test\.go\n```/);
+  assert.deepEqual(outcome.passes.find((p) => p.pass === 'code').unread, []);
+  assert.deepEqual(outcome.passes.find((p) => p.pass === 'tests').unread, ['b_test.go']);
 });
 
 const verifierMessage = (verdicts) => message({ verdicts });
@@ -410,7 +421,7 @@ test('decideVerdict approves when only minor findings are left', () => {
   assert.equal(decideVerdict([clean, { error: 'x' }], [], [{ severity: 'minor' }]), null);
 });
 
-test('buildReview applies the verification and lists the rejected findings apart', () => {
+test('the review applies the verification and lists the rejected findings apart', () => {
   // Setup
   const review = {
     checks: PASSED,
@@ -430,14 +441,12 @@ test('buildReview applies the verification and lists the rejected findings apart
   assert.equal(verdict, 'request_changes');
   assert.equal(comments.length, 1);
   assert.match(comments[0].body, /· other code pass · confirmed/);
-  assert.match(body, /1 confirmed, 0 reframed, 1 rejected, 0 merged as duplicates/);
-  assert.match(body, /<details><summary>Findings rejected by verification<\/summary>/);
+  assert.match(body, /<details><summary>Findings rejected by verification in round 1<\/summary>/);
   assert.match(body, /Rejected because: the library documents it/);
   assert.match(body, /Evidence: pgx\/tx\.go:256/);
-  assert.match(body, /\| verification \| 5 \| \$0\.0200 \| 1 rejected \|/);
 });
 
-test('buildReview says when the verification gave no usable result', () => {
+test('the review says when the verification gave no usable result', () => {
   // SUT
   const { body } = build({ checks: PASSED, message: message({ verdict: 'request_changes', summary: 's', findings: [finding()] }) }, { verification: { message: 'oops' } });
   // Assert
@@ -458,22 +467,20 @@ test('decideVerdict keeps request_changes for dropped or unexplained findings', 
 });
 
 // A pass that did not run for this change is not a missing pass.
-test('buildReview counts only the passes that ran', () => {
+test('the review counts only the passes that ran', () => {
   // SUT
-  const { body, verdict } = buildReview({
+  const { verdict, outcome } = reviewOf({
     reviews: { spec: clean(), domain: clean(), concurrency: clean(), tests: clean() },
     passes: ['spec', 'domain', 'concurrency', 'tests'],
-    outcomes: OK, commentable: new Map(), change: 'add-x', model: 'm', runUrl: 'https://x/runs/1',
   });
   // Assert
   assert.equal(verdict, 'approve');
-  assert.match(body, /\| domain \|/);
-  assert.doesNotMatch(body, /persistence|HTTP API|other code/);
+  assert.deepEqual(outcome.passes.map((p) => p.pass), ['spec', 'domain', 'concurrency', 'tests']);
 });
 
-test('buildReview with no passes given never approves', () => {
+test('the review with no passes given never approves', () => {
   // SUT
-  const { verdict } = buildReview({ reviews: { spec: clean() }, outcomes: OK, commentable: new Map(), change: 'add-x', model: 'm', runUrl: 'https://x/runs/1' });
+  const { verdict } = reviewOf({ reviews: { spec: clean() } });
   // Assert
   assert.equal(verdict, null);
 });
@@ -538,24 +545,7 @@ test('sortFindings puts blocking first and, within each, the findings for a pers
   assert.equal(forWhom(sorted[1]), 'the implementer');
 });
 
-test('verdictReason says why the review asks for changes, approves, or is incomplete', () => {
-  // Setup
-  const usable = { verdict: 'request_changes', findings: [{}], dropped: 0 };
-  const findings = [
-    { category: 'design', severity: 'blocking' },
-    { category: 'bug', severity: 'blocking' },
-    { category: 'bug', severity: 'minor' },
-  ];
-  // SUT and Assert
-  assert.equal(
-    verdictReason({ verdict: 'request_changes', failed: [{ name: 'make-check' }], findings, parsedList: [usable] }),
-    '**Why:** `make check` failed; 2 blocking finding(s) (1 for you, 1 for the implementer). 1 minor finding(s) do not block.',
-  );
-  assert.equal(verdictReason({ verdict: 'approve', failed: [], findings: [findings[2]], parsedList: [usable] }), '**Why:** no blocking findings. 1 minor finding(s) do not block.');
-  assert.match(verdictReason({ verdict: null, failed: [], findings: [], parsedList: [{ error: 'x' }] }), /1 pass\(es\) left no usable result/);
-});
-
-test('buildReview lists every finding in a table under the verdict, even those with a line comment', () => {
+test('the review lists every finding in a table under the verdict, even those with a line comment', () => {
   // Setup
   const review = {
     checks: PASSED,
@@ -568,7 +558,7 @@ test('buildReview lists every finding in a table under the verdict, even those w
   const { body, comments } = build(review, { commentable: new Map([['a.go', new Set([2])], ['b.go', new Set([3])]]) });
   // Assert
   assert.equal(comments.length, 2);
-  assert.match(body, /\*\*Why:\*\* 1 blocking finding\(s\) \(0 for you, 1 for the implementer\)\. 1 minor finding\(s\) do not block\./);
+  assert.match(body, /\*\*Why:\*\* 1 blocking finding\(s\) for the implementer after the last round \(1 of 1\)\. 1 minor finding\(s\) do not block\./);
   assert.match(body, /\| 1 \| \*\*blocking\*\* \| implementer \| bug \| `b\.go:3` \| `(word ){23}word…` \|/);
   assert.match(body, /\| 2 \| minor \| implementer \| bug \| `a\.go:2` \| `Ignored \\\| error x` \|/);
   assert.match(comments[0].body, /^#1 · \*\*blocking\*\*/);

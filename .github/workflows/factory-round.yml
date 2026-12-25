@@ -1,0 +1,939 @@
+# One round of a factory run, called by factory.yml: the implementer, then the review of what it
+# did. The run calls it once per round, up to its number of rounds, and posts one review at the end.
+#
+# No code of the branch ever runs next to a GitHub token with write access, and the model API key
+# meets the branch's code only in the implement job, where the agent has to run the tests. The
+# logic lives in .factory/scripts/*.mjs (tested with node --test), and the prompts and agent
+# permissions in .factory/: always taken from the commit this workflow runs from (main, through
+# factory.yml's pull_request_target trigger), never from the change branch.
+#
+#   implement     (when the round implements) contents: read, no token in the checkout. Round 1:
+#                 OpenCode with the implementer prompt, on the open tasks. Later rounds: the fix
+#                 prompt, with the blocking findings for the implementer and the failed checks of
+#                 the round before (fix.json from its state). Then checks the work: no protected
+#                 file changed, no API key in the commits, openspec validate --strict, make check,
+#                 the branch-name check, the compile check of the service and adapter tests. Hands
+#                 the new commits over as a git bundle artifact.
+#                 This job runs agent-written code (the tests), so everything in it, including
+#                 $GITHUB_ENV, $GITHUB_OUTPUT and the files on disk, is treated as untrusted, and its
+#                 checks only fail early. Its outputs are read only by the push job, which checks
+#                 the bundle itself.
+#
+#   push          Fresh checkout, no agent code run, git hooks disabled. Checks the bundle again
+#                 (fast-forward only, no protected file, no API key) and pushes it with a token of
+#                 the factory-implementer GitHub App.
+#
+#   target        The commit to review: the branch's head after the push, read from the API. The
+#                 review passes: round 1 chooses them from the files the pull request changes; the
+#                 later rounds run the fixes pass only.
+#
+#   make-check,   (when the round reviews) each on its own runner, with no secret: run the check on
+#   service-test  the commit and upload its log. Their result is the job result GitHub records,
+#                 which the branch's code cannot change.
+#
+#   review        The passes side by side (a matrix), one agent each, on fresh runners that run no
+#                 code of the branch: the reviewer's permissions (.factory/opencode/reviewer.jsonc)
+#                 let it read files and git history only. The fixes pass of a later round gets the
+#                 findings the implementer had to fix and the commit they were found on.
+#
+#   verify        One more agent, on a fresh runner that runs no code of the branch, checks every
+#                 finding against the code and the sources of the libraries it relies on.
+#
+#   conclude      Fresh checkout, no code of the branch run. Parses and validates the passes and
+#                 the verification, adds the findings the round did not look at again (for a
+#                 person, or minor), and decides what comes next (conclude-round.mjs): another round
+#                 (implement), complete or needs-human. Uploads the round's state, which the next
+#                 round and factory.yml's finish job read. Posts nothing.
+#
+# Artifacts are found by name, and jobs that ran the branch's code run before the ones that upload
+# the reviews and the verification. Names are unique in a run, so code that uploaded an artifact
+# under one of those names first would make the real upload fail, and its job with it: every job
+# that reads an artifact runs only when the job that uploads it succeeded, and within a round no
+# code of the branch runs between those uploads and their readers. Each name carries the round, so
+# rounds do not collide.
+# The state crosses rounds, and the next round's branch code runs after it is uploaded: with the
+# run's artifact token, that code could delete it and upload another under the same name. So the
+# conclude job hands over the SHA-256 of the state as an output, which no other job can change, and
+# every job that reads the state checks it first (previous_state_sha).
+#
+# The agents' raw events are never printed: the job summaries show tools, errors, tokens, cost and
+# the round's findings, redacted.
+name: Factory round
+
+on:
+  workflow_call:
+    inputs:
+      round:
+        description: The round, from 1
+        required: true
+        type: number
+      previous_round:
+        description: The round before (0 for the first), whose state this round reads
+        required: true
+        type: number
+      previous_state_sha:
+        description: The SHA-256 of the state of the round before (state.json then fix.json), from its output
+        required: false
+        type: string
+        default: ''
+      change:
+        description: The change, validated by factory.yml's setup job
+        required: true
+        type: string
+      branch:
+        description: change/<name>
+        required: true
+        type: string
+      pr:
+        description: The change's pull request
+        required: true
+        type: number
+      model:
+        description: OpenCode model id (provider/model)
+        required: true
+        type: string
+      implement:
+        description: Whether the round runs the implementer
+        required: true
+        type: boolean
+      review:
+        description: Whether the round runs the review
+        required: true
+        type: boolean
+    outputs:
+      next:
+        description: What comes after the round (implement, complete, needs-human); empty when it did not conclude
+        value: ${{ jobs.conclude.outputs.next }}
+      state_sha:
+        description: The SHA-256 of the round's state (state.json then fix.json), which its readers check
+        value: ${{ jobs.conclude.outputs.state_sha }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  OPENCODE_VERSION: 2.6.6
+  # The OpenSpec CLI used for the design locally, so that validation gives the same result.
+  OPENSPEC_VERSION: 2.3.0
+  # Inputs: passed as data, never interpolated into scripts. The change name and the branch were
+  # validated by factory.yml's setup job.
+  MODEL: ${{ inputs.model }}
+  ROUND: ${{ inputs.round }}
+  PREVIOUS_ROUND: ${{ inputs.previous_round }}
+  CHANGE: ${{ inputs.change }}
+  BRANCH: ${{ inputs.branch }}
+  PR: ${{ inputs.pr }}
+  PREVIOUS_STATE_SHA: ${{ inputs.previous_state_sha }}
+
+jobs:
+  implement:
+    if: inputs.implement
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      has_commits: ${{ steps.bundle.outputs.has_commits }}
+    steps:
+      - name: Checkout change/<name>
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRANCH }}
+          fetch-depth: 0
+          # The agent must not find a GitHub token in .git/config.
+          persist-credentials: false
+
+      # OpenCode would load the branch's own config on top of the permissions from main.
+      - name: Check that the branch holds no agent configuration
+        run: |
+          scripts="$(mktemp -d)"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$scripts"
+          node "$scripts/.factory/scripts/check-agent-config.mjs"
+
+      - name: Check that the change exists
+        run: |
+          test -f "openspec/changes/$CHANGE/tasks.md" || {
+            echo "::error::openspec/changes/$CHANGE/tasks.md not found on $BRANCH"; exit 1; }
+          echo "BASE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      # The state of the round before, from its conclude job (no agent code ran there): fix.json
+      # holds what this round must fix. Downloaded before any agent runs.
+      - name: Download the findings to fix
+        if: inputs.previous_round > 0
+        uses: actions/download-artifact@v8
+        with:
+          name: factory-state-r${{ inputs.previous_round }}
+          path: ${{ runner.temp }}/previous
+
+      - name: Check the state of the round before
+        if: inputs.previous_round > 0
+        run: |
+          actual="$(cat "$RUNNER_TEMP/previous/state.json" "$RUNNER_TEMP/previous/fix.json" | sha256sum | cut -d' ' -f1)"
+          if ! [[ "$PREVIOUS_STATE_SHA" =~ ^[0-9a-f]{64}$ ]] || [ "$actual" != "$PREVIOUS_STATE_SHA" ]; then
+            echo "::error::the state of round $PREVIOUS_ROUND is not the one its conclude job uploaded"; exit 1
+          fi
+
+      # No cache: this job runs agent-written code, which could write into the Go cache that the
+      # CI on main restores afterwards.
+      - name: Go-setup
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # Node for the npm-installed CLIs (OpenCode, OpenSpec), pinned: the runner image's own Node
+      # changes with image updates, and OpenSpec needs Node >= 22.20.
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install OpenCode
+        run: npm install --global "@opencode/cli@${OPENCODE_VERSION}"
+
+      # No agent has run yet. opencode run needs the account's model catalog, which only
+      # opencode models fetches, before the agent's permissions are installed (see the script).
+      - name: Load the model catalog
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          scripts="$(mktemp -d)"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$scripts"
+          node "$scripts/.factory/scripts/load-model-catalog.mjs"
+
+      - name: Prepare the agent
+        run: |
+          git config user.name "gac-factory-implementer"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Prompt and permissions come from the commit this workflow runs from ($GITHUB_SHA, on
+          # main), not from the change branch: the branch may predate them, and it is what the
+          # agent works on.
+          # Permissions go in the global config directory, outside the workspace, read-only.
+          mkdir -p "$HOME/.config/opencode"
+          git show "$GITHUB_SHA:.factory/opencode/implementer.jsonc" > "$HOME/.config/opencode/opencode.jsonc"
+          chmod 444 "$HOME/.config/opencode/opencode.jsonc"
+          # Round 1 implements the tasks; a later round fixes the findings of the round before.
+          if [ "$PREVIOUS_ROUND" = "0" ]; then
+            git show "$GITHUB_SHA:.factory/prompts/implementer.md" \
+              | sed "s/\${CHANGE}/$CHANGE/g" > "$RUNNER_TEMP/prompt.md"
+          else
+            test -f "$RUNNER_TEMP/previous/fix.json" || { echo "::error::fix.json of round $PREVIOUS_ROUND not found"; exit 1; }
+            git show "$GITHUB_SHA:.factory/prompts/implementer-fix.md" \
+              | sed -e "s/\${CHANGE}/$CHANGE/g" -e "s|\${FINDINGS}|$RUNNER_TEMP/previous/fix.json|g" > "$RUNNER_TEMP/prompt.md"
+          fi
+          echo "::group::effective config"
+          opencode debug config || true
+          echo "::endgroup::"
+
+      - name: Run the implementer
+        continue-on-error: true
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          timeout 40m opencode run --auto --archived --format json --model "$MODEL" \
+            --title "implement $CHANGE (round $ROUND)" "$(cat "$RUNNER_TEMP/prompt.md")" \
+            > "$RUNNER_TEMP/events.jsonl"
+
+      # Never the raw events: only a summary, in the job summary, and the agent's last message, its
+      # step count and its cost for the conclude job. Saved now, before any agent-written test
+      # runs. Agent text is redacted, and left out when it contains the key (see the script's
+      # header). The script comes from main, like the checks.
+      - name: Summarize the agent run
+        env:
+          SECRET: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          scripts="$(mktemp -d)"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$scripts"
+          node "$scripts/.factory/scripts/summarize-agent-run.mjs" "$RUNNER_TEMP/events.jsonl" "$RUNNER_TEMP/report"
+
+      - name: Upload the agent report
+        uses: actions/upload-artifact@v7
+        with:
+          name: implementer-report-r${{ inputs.round }}
+          path: ${{ runner.temp }}/report/
+          retention-days: 1
+
+      - name: Commit work the agent left uncommitted
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::warning::the agent left uncommitted changes; committing them as one commit"
+            git add -A
+            git commit -q -m "chore(factory): uncommitted work left by the implementer ($CHANGE)"
+          fi
+          echo "Commits made on $BRANCH:"
+          git log --oneline "$BASE_SHA..HEAD"
+
+      # The checks are .factory/scripts/check-*.mjs, taken from the commit this workflow runs from
+      # ($GITHUB_SHA, on main), never from the change branch, into a fresh directory: agent code
+      # has run on this machine and could have planted files in a predictable path. Even so,
+      # in this job they only fail early: the push job runs them again, on the exact commits it
+      # pushes, and that run is the one that counts.
+      - name: Check protected files
+        run: |
+          scripts="$(mktemp -d)"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$scripts"
+          node "$scripts/.factory/scripts/check-protected.mjs" "$CHANGE" "$BASE_SHA" HEAD
+
+      # The key must not end up in the commits, which become public once pushed.
+      - name: Check that the API key is not in the commits
+        env:
+          SECRET: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          scripts="$(mktemp -d)"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$scripts"
+          node "$scripts/.factory/scripts/check-secret.mjs" "$BASE_SHA" HEAD
+
+      # The agent cannot run the OpenSpec CLI (its permissions allow only make, go, gofmt, git),
+      # so the workflow validates the change itself: the agent may only tick tasks.md, and a
+      # broken checkbox line or task list must not reach the branch. Installed here, after the
+      # agent has run, and before any agent-written test runs.
+      - name: Install OpenSpec
+        run: npm install --global "@fission-ai/openspec@${OPENSPEC_VERSION}"
+
+      - name: openspec validate
+        run: openspec validate "$CHANGE" --type change --strict --no-interactive
+
+      # -f Makefile: never a GNUmakefile or makefile the agent may have added.
+      - name: make check
+        run: make -f Makefile check
+
+      # Not make service-test: the review's service-test job runs it, and the review asks for the
+      # fix. Here only that the service and adapter tests compile (they are behind the servicetest
+      # tag, which make check leaves out).
+      - name: Service and adapter tests compile
+        run: go vet -tags servicetest ./service-tests/... ./internal/.../infra/...
+
+      - name: make check-branch-name
+        run: scripts/check-branch-name.sh "$BRANCH" origin/main
+
+      - name: Bundle the new commits
+        id: bundle
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          if [ "$(git rev-parse HEAD)" != "$BASE_SHA" ]; then
+            git bundle create "$RUNNER_TEMP/out/work.bundle" "$BASE_SHA..HEAD"
+            echo "has_commits=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no new commits: nothing to push"
+          fi
+
+      - name: Upload the bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: implementer-work-r${{ inputs.round }}
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: ignore
+          retention-days: 1
+
+  # Runs only if the implementer produced commits. The push job checks the bundle itself, so a
+  # forged output can only make it fail, not push something unchecked.
+  push:
+    needs: implement
+    if: needs.implement.outputs.has_commits == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # GITHUB_TOKEN only checks out and downloads the bundle: the push uses the App's token.
+      contents: read
+    steps:
+      - name: Fresh checkout of change/<name>
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRANCH }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: implementer-work-r${{ inputs.round }}
+          path: ${{ runner.temp }}/in
+
+      # The checks from the commit this workflow runs from (main). No agent code runs in this job,
+      # so they can be trusted here.
+      - name: Take the factory scripts from main
+        run: |
+          mkdir -p "$RUNNER_TEMP/factory"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$RUNNER_TEMP/factory"
+
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # The bundle comes from a job that ran agent-written code: check it again here.
+      - name: Check the bundle
+        run: |
+          bundle="$RUNNER_TEMP/in/work.bundle"
+          if [ ! -f "$bundle" ]; then
+            echo "no new commits to push"
+            echo "NOTHING=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          git -c core.hooksPath=/dev/null bundle verify "$bundle"
+          git -c core.hooksPath=/dev/null fetch --no-tags "$bundle" "HEAD:refs/factory/work"
+          base="$(git rev-parse HEAD)"
+          if ! git merge-base --is-ancestor "$base" refs/factory/work; then
+            echo "::error::the bundle does not fast-forward $BRANCH (the branch moved, or the history was rewritten)"
+            exit 1
+          fi
+          git log --oneline "$base..refs/factory/work"
+          echo "BASE=$base" >> "$GITHUB_ENV"
+
+      - name: Check protected files in the bundle
+        if: env.NOTHING != '1'
+        run: node "$RUNNER_TEMP/factory/.factory/scripts/check-protected.mjs" "$CHANGE" "$BASE" refs/factory/work
+
+      # On the exact commits that will be pushed. This step has the key but not the token.
+      - name: Check that the API key is not in the bundle
+        if: env.NOTHING != '1'
+        env:
+          SECRET: ${{ secrets.OPENCODE_API_KEY }}
+        run: node "$RUNNER_TEMP/factory/.factory/scripts/check-secret.mjs" "$BASE" refs/factory/work
+
+      # The factory-implementer App (FACTORY_IMPLEMENTER_CLIENT_ID, FACTORY_IMPLEMENTER_PRIVATE_KEY).
+      # Its pushes start the CI like a person's, and show as the App's bot. The token is limited
+      # to this repository and to contents: write, and the action revokes it when the job ends.
+      - name: Create the factory-implementer token
+        id: app-token
+        if: env.NOTHING != '1'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.FACTORY_IMPLEMENTER_CLIENT_ID }}
+          private-key: ${{ secrets.FACTORY_IMPLEMENTER_PRIVATE_KEY }}
+          permission-contents: write
+
+      # The only step with a write token. It runs no agent code, and the token goes in an
+      # HTTP header for this one command, not in the URL or in .git/config.
+      - name: Push to change/<name>
+        if: env.NOTHING != '1'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c core.hooksPath=/dev/null \
+              -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+              push origin "refs/factory/work:refs/heads/$BRANCH"
+          echo "pushed as $APP_SLUG[bot]"
+
+  # The commit the round reviews and concludes on, from the API, never from the implement job's
+  # outputs (agent code ran there). Also when the round did not implement, or pushed nothing.
+  target:
+    needs: [implement, push]
+    if: ${{ !cancelled() && needs.implement.result != 'failure' && needs.push.result != 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      commit: ${{ steps.head.outputs.commit }}
+      passes: ${{ steps.passes.outputs.passes }}
+    steps:
+      - name: Checkout the factory scripts
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .factory/scripts
+
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Find the commit to review
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit="$(gh api "repos/$GITHUB_REPOSITORY/branches/$BRANCH" -q .commit.sha)"
+          if ! [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::no commit found for $BRANCH"; exit 1; fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "reviewing $commit"
+
+      # Round 1: spec, concurrency and tests always, a layer pass only when the pull request changes
+      # a production file of its layer (.factory/scripts/lib/review-passes.mjs). Later rounds: the
+      # fixes pass only. The file names are data from the API; the output holds only known passes.
+      - name: Choose the review passes
+        id: passes
+        if: inputs.review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$PREVIOUS_ROUND" = "0" ]; then
+            gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" -q '.[].filename' \
+              | node .factory/scripts/review-passes.mjs
+          else
+            echo 'passes=["fixes"]' | tee -a "$GITHUB_OUTPUT"
+          fi
+
+  make-check:
+    needs: target
+    if: ${{ !cancelled() && inputs.review && needs.target.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.target.outputs.commit }}
+          persist-credentials: false
+
+      # The cache stays off: this job runs the branch's code, which could write into the Go cache
+      # that the CI on main restores afterwards.
+      - name: Go-setup
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # -f Makefile: never a GNUmakefile or makefile the branch may have added.
+      - name: make check
+        run: make -f Makefile check 2>&1 | tee "$RUNNER_TEMP/make-check.log"
+
+      - name: Upload the log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: check-make-check-r${{ inputs.round }}
+          path: ${{ runner.temp }}/make-check.log
+          retention-days: 1
+
+  service-test:
+    needs: target
+    if: ${{ !cancelled() && inputs.review && needs.target.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.target.outputs.commit }}
+          persist-credentials: false
+
+      - name: Go-setup
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: make service-test
+        run: make -f Makefile service-test 2>&1 | tee "$RUNNER_TEMP/service-test.log"
+
+      - name: Upload the log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: check-service-test-r${{ inputs.round }}
+          path: ${{ runner.temp }}/service-test.log
+          retention-days: 1
+
+  review:
+    needs: [target, make-check, service-test]
+    # Also when a check failed: its failure is part of the review.
+    if: ${{ !cancelled() && inputs.review && needs.target.result == 'success' }}
+    # One reviewer per focused pass, side by side, each with its part of the prompt
+    # (.factory/prompts/reviewer-passes/<pass>.md). A pass that fails does not stop the others,
+    # but the round does not conclude (see conclude).
+    strategy:
+      fail-fast: false
+      matrix:
+        pass: ${{ fromJSON(needs.target.outputs.passes) }}
+    name: review (${{ matrix.pass }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      COMMIT: ${{ needs.target.outputs.commit }}
+      PASS: ${{ matrix.pass }}
+    steps:
+      - name: Checkout the commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # No code of the branch runs in this job, so the factory scripts can be taken from main once.
+      - name: Take the factory scripts from main
+        run: |
+          mkdir -p "$RUNNER_TEMP/factory" "$RUNNER_TEMP/checks"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$RUNNER_TEMP/factory"
+          echo "SCRIPTS=$RUNNER_TEMP/factory/.factory/scripts" >> "$GITHUB_ENV"
+          echo "BASE=$(git merge-base origin/main HEAD)" >> "$GITHUB_ENV"
+
+      # OpenCode would load the branch's own config on top of the reviewer's permissions.
+      - name: Check that the branch holds no agent configuration
+        run: node "$SCRIPTS/check-agent-config.mjs"
+
+      - name: List the public words of the branch
+        run: node "$SCRIPTS/write-public-tokens.mjs" "$RUNNER_TEMP/public-tokens.txt"
+
+      # The logs of the check jobs (missing when a job did not get as far), each by its exact name
+      # into a directory of its own: they come from jobs that ran the branch's code. Only the
+      # expected regular file is copied into the checks directory, next to the job results as
+      # GitHub recorded them, as exit codes for the agent: 0 when the job succeeded.
+      - name: Download the make check log
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: check-make-check-r${{ inputs.round }}
+          path: ${{ runner.temp }}/downloads/make-check
+
+      - name: Download the service test log
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: check-service-test-r${{ inputs.round }}
+          path: ${{ runner.temp }}/downloads/service-test
+
+      - name: Record the check results
+        env:
+          MAKE_CHECK_RESULT: ${{ needs.make-check.result }}
+          SERVICE_TEST_RESULT: ${{ needs.service-test.result }}
+        run: |
+          for name in make-check service-test; do
+            log="$RUNNER_TEMP/downloads/$name/$name.log"
+            if [ -f "$log" ] && [ ! -L "$log" ]; then cp "$log" "$RUNNER_TEMP/checks/$name.log"; fi
+          done
+          code() { if [ "$1" = success ]; then echo 0; else echo 1; fi; }
+          code "$MAKE_CHECK_RESULT" > "$RUNNER_TEMP/checks/make-check.exit"
+          code "$SERVICE_TEST_RESULT" > "$RUNNER_TEMP/checks/service-test.exit"
+          echo "make check: $MAKE_CHECK_RESULT, make service-test: $SERVICE_TEST_RESULT"
+
+      # The fixes pass of a later round: the findings the implementer had to fix (fix.json) and the
+      # commit they were found on, from the state of the round before (its conclude job ran no
+      # code of the branch).
+      - name: Download the findings the implementer had to fix
+        if: inputs.previous_round > 0
+        uses: actions/download-artifact@v8
+        with:
+          name: factory-state-r${{ inputs.previous_round }}
+          path: ${{ runner.temp }}/previous
+
+      - name: Check the state of the round before
+        if: inputs.previous_round > 0
+        run: |
+          actual="$(cat "$RUNNER_TEMP/previous/state.json" "$RUNNER_TEMP/previous/fix.json" | sha256sum | cut -d' ' -f1)"
+          if ! [[ "$PREVIOUS_STATE_SHA" =~ ^[0-9a-f]{64}$ ]] || [ "$actual" != "$PREVIOUS_STATE_SHA" ]; then
+            echo "::error::the state of round $PREVIOUS_ROUND is not the one its conclude job uploaded"; exit 1
+          fi
+
+      - name: Install OpenCode
+        run: npm install --global "@opencode/cli@${OPENCODE_VERSION}"
+
+      - name: Load the model catalog
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: node "$SCRIPTS/load-model-catalog.mjs"
+
+      - name: Prepare the agent
+        run: |
+          # Prompt and permissions from the workflow's commit (main), never from the branch.
+          mkdir -p "$HOME/.config/opencode"
+          git show "$GITHUB_SHA:.factory/opencode/reviewer.jsonc" > "$HOME/.config/opencode/opencode.jsonc"
+          chmod 444 "$HOME/.config/opencode/opencode.jsonc"
+          # The common prompt with this pass's part in place of the ${FOCUS} line, then the
+          # validated change name, the merge base (a commit id), the checks directory and the
+          # pass title (PASS comes from the matrix above: only known pass names, see target).
+          # The reference documents the prompts point at (${REFERENCE}), from main as well.
+          mkdir -p "$RUNNER_TEMP/reference"
+          git archive "$GITHUB_SHA" .factory/prompts/reference | tar -x --strip-components=3 -C "$RUNNER_TEMP/reference"
+          git show "$GITHUB_SHA:.factory/prompts/reviewer-passes/$PASS.md" > "$RUNNER_TEMP/focus.md"
+          case "$PASS" in
+            spec) title="specs and design" ;;
+            domain) title="domain" ;;
+            app) title="use cases" ;;
+            persistence) title="persistence" ;;
+            api) title="HTTP API" ;;
+            code) title="other code" ;;
+            concurrency) title="concurrency and data integrity" ;;
+            tests) title="tests" ;;
+            fixes) title="fixes" ;;
+            *) echo "::error::unknown pass $PASS"; exit 1 ;;
+          esac
+          # The fixes pass: where the findings to check are, and the commit they were found on.
+          fix_base=""
+          if [ "$PASS" = fixes ]; then
+            fix_base="$(jq -r .commit "$RUNNER_TEMP/previous/state.json")"
+            if ! [[ "$fix_base" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::no commit in the state of round $PREVIOUS_ROUND"; exit 1; fi
+          fi
+          git show "$GITHUB_SHA:.factory/prompts/reviewer.md" \
+            | awk -v focus="$RUNNER_TEMP/focus.md" '$0 == "${FOCUS}" { while ((getline line < focus) > 0) print line; next } { print }' \
+            | sed -e "s/\${CHANGE}/$CHANGE/g" -e "s/\${BASE}/$BASE/g" -e "s|\${CHECKS}|$RUNNER_TEMP/checks|g" -e "s/\${PASS_TITLE}/$title/g" -e "s|\${REFERENCE}|$RUNNER_TEMP/reference|g" \
+                  -e "s|\${PREVIOUS}|$RUNNER_TEMP/previous/fix.json|g" -e "s/\${FIX_BASE}/$fix_base/g" \
+            > "$RUNNER_TEMP/prompt.md"
+          echo "::group::effective config"
+          opencode debug config || true
+          echo "::endgroup::"
+
+      - name: Run the reviewer
+        continue-on-error: true
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          timeout 30m opencode run --auto --archived --format json --model "$MODEL" \
+            --title "review $CHANGE ($PASS, round $ROUND)" "$(cat "$RUNNER_TEMP/prompt.md")" \
+            > "$RUNNER_TEMP/events.jsonl"
+
+      - name: Collect the review
+        env:
+          SECRET: ${{ secrets.OPENCODE_API_KEY }}
+        run: node "$SCRIPTS/collect-review.mjs" "$RUNNER_TEMP/events.jsonl" "$RUNNER_TEMP/checks" "$RUNNER_TEMP/public-tokens.txt" "$RUNNER_TEMP/review"
+
+      - name: Upload the review
+        uses: actions/upload-artifact@v7
+        with:
+          name: reviewer-r${{ inputs.round }}-${{ matrix.pass }}
+          path: ${{ runner.temp }}/review/
+          retention-days: 1
+
+  verify:
+    needs: [target, review]
+    # Only when every pass succeeded, for the reason given at the top.
+    if: ${{ !cancelled() && inputs.review && needs.review.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      COMMIT: ${{ needs.target.outputs.commit }}
+      PASS: verify
+      REVIEW_PASSES: ${{ needs.target.outputs.passes }}
+      REVIEW_PREFIX: reviewer-r${{ inputs.round }}-
+      # go.mod could name another toolchain: never download and run it.
+      GOTOOLCHAIN: local
+    steps:
+      - name: Checkout the commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # No code of the branch runs in this job, so the factory scripts can be taken from main once.
+      - name: Take the factory scripts from main
+        run: |
+          mkdir -p "$RUNNER_TEMP/factory" "$RUNNER_TEMP/checks"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$RUNNER_TEMP/factory"
+          echo "SCRIPTS=$RUNNER_TEMP/factory/.factory/scripts" >> "$GITHUB_ENV"
+          echo "BASE=$(git merge-base origin/main HEAD)" >> "$GITHUB_ENV"
+
+      - name: Check that the branch holds no agent configuration
+        run: node "$SCRIPTS/check-agent-config.mjs"
+
+      - name: List the public words of the branch
+        run: node "$SCRIPTS/write-public-tokens.mjs" "$RUNNER_TEMP/public-tokens.txt"
+
+      - name: Go-setup
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # The sources the verifier reads to check what a library does: the modules the code uses, in
+      # Go's module cache (go mod download fetches them, checked against go.sum, and runs none of
+      # their code), and Go's standard library, from the toolchain set up above. Both are outside
+      # the checkout, so nothing the branch tracks can pose as a library, and OpenCode loads no
+      # configuration from them.
+      - name: Download the library sources
+        run: |
+          go mod download
+          echo "GOMODCACHE_DIR=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
+          echo "GOROOT_SRC_DIR=$(go env GOROOT)/src" >> "$GITHUB_ENV"
+
+      - name: Download the reviews
+        uses: actions/download-artifact@v8
+        with:
+          pattern: reviewer-r${{ inputs.round }}-*
+          path: ${{ runner.temp }}/review
+
+      - name: Number the findings
+        id: findings
+        run: node "$SCRIPTS/prepare-verification.mjs" "$RUNNER_TEMP/review" "$RUNNER_TEMP/findings.json"
+
+      - name: Install OpenCode
+        if: steps.findings.outputs.count != '0'
+        run: npm install --global "@opencode/cli@${OPENCODE_VERSION}"
+
+      - name: Load the model catalog
+        if: steps.findings.outputs.count != '0'
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: node "$SCRIPTS/load-model-catalog.mjs"
+
+      - name: Prepare the agent
+        if: steps.findings.outputs.count != '0'
+        run: |
+          # The reviewer's read-only permissions, and the verifier prompt, from main.
+          mkdir -p "$HOME/.config/opencode"
+          git show "$GITHUB_SHA:.factory/opencode/reviewer.jsonc" > "$HOME/.config/opencode/opencode.jsonc"
+          chmod 444 "$HOME/.config/opencode/opencode.jsonc"
+          mkdir -p "$RUNNER_TEMP/reference"
+          git archive "$GITHUB_SHA" .factory/prompts/reference | tar -x --strip-components=3 -C "$RUNNER_TEMP/reference"
+          git show "$GITHUB_SHA:.factory/prompts/reviewer-verify.md" \
+            | sed -e "s/\${CHANGE}/$CHANGE/g" -e "s/\${BASE}/$BASE/g" \
+                  -e "s|\${FINDINGS}|$RUNNER_TEMP/findings.json|g" -e "s|\${GOROOT_SRC}|$GOROOT_SRC_DIR|g" -e "s|\${GOMODCACHE}|$GOMODCACHE_DIR|g" -e "s|\${REFERENCE}|$RUNNER_TEMP/reference|g" \
+            > "$RUNNER_TEMP/prompt.md"
+          echo "::group::effective config"
+          opencode debug config || true
+          echo "::endgroup::"
+
+      - name: Run the verifier
+        if: steps.findings.outputs.count != '0'
+        continue-on-error: true
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+        run: |
+          timeout 30m opencode run --auto --archived --format json --model "$MODEL" \
+            --title "verify $CHANGE (round $ROUND)" "$(cat "$RUNNER_TEMP/prompt.md")" \
+            > "$RUNNER_TEMP/events.jsonl"
+
+      - name: Collect the verification
+        if: steps.findings.outputs.count != '0'
+        env:
+          SECRET: ${{ secrets.OPENCODE_API_KEY }}
+        run: node "$SCRIPTS/collect-review.mjs" "$RUNNER_TEMP/events.jsonl" "$RUNNER_TEMP/checks" "$RUNNER_TEMP/public-tokens.txt" "$RUNNER_TEMP/verify"
+
+      - name: Nothing to verify
+        if: steps.findings.outputs.count == '0'
+        run: |
+          mkdir -p "$RUNNER_TEMP/verify"
+          printf '%s\n' '{"steps":0,"cost_usd":0,"message":"```json\n{\"verdicts\":[]}\n```"}' > "$RUNNER_TEMP/verify/review.json"
+
+      - name: Upload the verification
+        uses: actions/upload-artifact@v7
+        with:
+          name: verifier-r${{ inputs.round }}
+          path: ${{ runner.temp }}/verify/
+          retention-days: 1
+
+  conclude:
+    needs: [implement, push, target, make-check, service-test, review, verify]
+    # Only when every job the round needed succeeded: a pass or the verification that failed leaves
+    # the round unconcluded, and the run reports it (factory.yml's finish job).
+    if: ${{ !cancelled() && needs.target.result == 'success' && (!inputs.review || (needs.review.result == 'success' && needs.verify.result == 'success')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      next: ${{ steps.next.outputs.next }}
+      state_sha: ${{ steps.next.outputs.state_sha }}
+    env:
+      COMMIT: ${{ needs.target.outputs.commit }}
+    steps:
+      - name: Fresh checkout of the commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Take the factory scripts from main
+        run: |
+          mkdir -p "$RUNNER_TEMP/factory"
+          git archive "$GITHUB_SHA" .factory/scripts | tar -x -C "$RUNNER_TEMP/factory"
+          echo "BASE=$(git merge-base origin/main HEAD)" >> "$GITHUB_ENV"
+
+      - name: Node-setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # Each pass's artifact into a directory of its own, named after the artifact
+      # (reviewer-r<round>-<pass>). The script reads only the directories of the known passes.
+      - name: Download the reviews
+        if: inputs.review
+        uses: actions/download-artifact@v8
+        with:
+          pattern: reviewer-r${{ inputs.round }}-*
+          path: ${{ runner.temp }}/review
+
+      - name: Download the verification
+        if: inputs.review
+        uses: actions/download-artifact@v8
+        with:
+          name: verifier-r${{ inputs.round }}
+          path: ${{ runner.temp }}/verify
+
+      - name: Download the implementer's report
+        if: inputs.implement
+        uses: actions/download-artifact@v8
+        with:
+          name: implementer-report-r${{ inputs.round }}
+          path: ${{ runner.temp }}/implementer
+
+      - name: Download the state of the round before
+        if: inputs.previous_round > 0
+        uses: actions/download-artifact@v8
+        with:
+          name: factory-state-r${{ inputs.previous_round }}
+          path: ${{ runner.temp }}/previous
+
+      - name: Check the state of the round before
+        if: inputs.previous_round > 0
+        run: |
+          actual="$(cat "$RUNNER_TEMP/previous/state.json" "$RUNNER_TEMP/previous/fix.json" | sha256sum | cut -d' ' -f1)"
+          if ! [[ "$PREVIOUS_STATE_SHA" =~ ^[0-9a-f]{64}$ ]] || [ "$actual" != "$PREVIOUS_STATE_SHA" ]; then
+            echo "::error::the state of round $PREVIOUS_ROUND is not the one its conclude job uploaded"; exit 1
+          fi
+
+      - name: Conclude the round
+        env:
+          IMPLEMENT: ${{ inputs.implement }}
+          REVIEW: ${{ inputs.review }}
+          REVIEW_PASSES: ${{ needs.target.outputs.passes }}
+          REVIEW_DIR: ${{ runner.temp }}/review
+          REVIEW_PREFIX: reviewer-r${{ inputs.round }}-
+          VERIFY_FILE: ${{ runner.temp }}/verify/review.json
+          MAKE_CHECK_OUTCOME: ${{ needs.make-check.result }}
+          SERVICE_TEST_OUTCOME: ${{ needs.service-test.result }}
+          IMPLEMENTER_DIR: ${{ runner.temp }}/implementer
+          PREVIOUS_DIR: ${{ runner.temp }}/previous
+          OUT_DIR: ${{ runner.temp }}/state
+          SECRET: ${{ secrets.OPENCODE_API_KEY }}
+        run: node "$RUNNER_TEMP/factory/.factory/scripts/conclude-round.mjs"
+
+      - name: Upload the round's state
+        uses: actions/upload-artifact@v7
+        with:
+          name: factory-state-r${{ inputs.round }}
+          path: ${{ runner.temp }}/state/
+          retention-days: 1
+
+      # Only now, after the upload: a round whose state did not upload (a name already taken, see
+      # the top) has no output, so the run never reads an artifact it did not write. The SHA-256 of
+      # the state lets its readers check that it is still the one uploaded here.
+      - name: Hand over what comes next
+        id: next
+        run: |
+          next="$(cat "$RUNNER_TEMP/state/next")"
+          case "$next" in
+            implement|complete|needs-human) ;;
+            *) echo "::error::unexpected outcome of the round"; exit 1 ;;
+          esac
+          sha="$(cat "$RUNNER_TEMP/state/state.json" "$RUNNER_TEMP/state/fix.json" | sha256sum | cut -d' ' -f1)"
+          echo "next=$next" >> "$GITHUB_OUTPUT"
+          echo "state_sha=$sha" >> "$GITHUB_OUTPUT"
