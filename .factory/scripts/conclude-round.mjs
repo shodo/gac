@@ -49,8 +49,9 @@ export const NEXT = ['implement', 'complete', 'needs-human'];
 const isBlocking = (finding) => finding.severity !== 'minor';
 
 // What comes after the round:
-//   implement    a check failed, a task is still open, or a blocking finding is for the implementer:
-//                another round can fix it (the run decides whether one is left). That round also
+//   implement    a check failed, a task is still open, or a finding is for the implementer, minor
+//                ones included: another round can fix it (the run decides whether one is left), so
+//                that a person has as little as possible left to review at the end. That round also
 //                runs again the passes this one could not rely on (`incomplete`): a pass that gave
 //                no usable result, or asked for changes with findings that could not be read;
 //   needs-human  the implementer did not report DONE (blocked, or no clear status); the round ran
@@ -58,18 +59,26 @@ const isBlocking = (finding) => finding.severity !== 'minor';
 //                blocks or a pass gave no usable result. A round exists to review new work of the
 //                implementer: without any, no round runs only to repeat a pass, and a person looks
 //                at what that pass was there to look at;
-//   complete     nothing blocks, and every pass gave a usable result.
+//   complete     nothing left for the implementer, nothing blocks, and every pass gave a usable
+//                result.
 // Findings for a person, or a pass without a usable result, do not stop the implementer: another
-// round fixes what it can.
+// round fixes what it can. When no round is left, ifLast says how the run ends.
 export function decideNext({ implement, review, implementer, openTasks, outcome, findings }) {
   if (implement && implementer?.status !== 'DONE') return 'needs-human';
   if (!review || !outcome) return 'needs-human';
   const incomplete = outcome.incomplete ?? [];
   if (outcome.verdict === null && incomplete.length === 0) return 'needs-human';
   const blocking = findings.filter(isBlocking);
-  if (outcome.failed.length > 0 || (openTasks ?? 0) > 0 || blocking.some((f) => !isForAPerson(f))) return 'implement';
+  if (outcome.failed.length > 0 || (openTasks ?? 0) > 0 || findings.some((f) => !isForAPerson(f))) return 'implement';
   if (incomplete.length > 0 || blocking.length > 0) return 'needs-human';
   return 'complete';
+}
+
+// How the run ends when this round is the last: complete when what is left for the implementer is
+// only minor findings, needs-human otherwise. Same rules as decideNext, minor findings aside.
+export function ifLast(state) {
+  const next = decideNext({ ...state, findings: state.findings.filter(isBlocking) });
+  return next === 'complete' ? 'complete' : 'needs-human';
 }
 
 // The passes the next round runs: the fixes pass, and the passes this round could not rely on.
@@ -81,8 +90,8 @@ export function nextPasses(next, incomplete) {
 
 // The findings of the previous round that stay open whatever this round's review says (`ran`: the
 // passes this round ran; `incomplete`: those of them it could not rely on). The fixes pass looks
-// again only at the blocking findings for the implementer, and a pass that runs again reports its
-// own findings anew: every other finding is carried. When the fixes pass gave no usable result,
+// again at the findings for the implementer, and a pass that runs again reports its own findings
+// anew: the findings for a person are carried. When the fixes pass gave no usable result,
 // the findings it had to check are carried too: nobody saw them fixed. None in the first round.
 export function carriedFindings(previous, ran = ['fixes'], incomplete = []) {
   if (!previous || !Array.isArray(previous.findings)) return [];
@@ -90,7 +99,7 @@ export function carriedFindings(previous, ran = ['fixes'], incomplete = []) {
   return previous.findings.filter((f) => {
     // Only a pass that ran again with a usable result has reported its findings anew.
     if (f.pass !== 'fixes' && usable(f.pass)) return false;
-    if (isForAPerson(f) || !isBlocking(f)) return true;
+    if (isForAPerson(f)) return true;
     return !usable('fixes');
   });
 }
@@ -113,6 +122,7 @@ export function concludeRound({ round, implement, review, commit, base, implemen
   const found = (outcome?.findings ?? []).map((f) => ({ ...f, round }));
   const findings = [...carried, ...found];
   const next = decideNext({ implement, review, implementer, openTasks, outcome, findings });
+  const last = ifLast({ implement, review, implementer, openTasks, outcome, findings });
   const blocking = findings.filter(isBlocking);
   const history = [
     ...(Array.isArray(previous?.history) ? previous.history : []),
@@ -152,19 +162,21 @@ export function concludeRound({ round, implement, review, commit, base, implemen
     missing: outcome?.missing ?? 0,
     incomplete,
     nextPasses: nextPasses(next, incomplete),
+    ifLast: last,
     fixBase: fixBase({ round, commit, previous, ran: review ? ran : [], incomplete }),
     verificationError: outcome?.verification?.error ?? null,
     history,
   };
 }
 
-// What the implementer must fix in the next round: the blocking findings for it, numbered, the
-// checks that failed with the end of their log, and how many tasks are still open.
+// What the implementer must fix in the next round: the findings for it, blocking first, then minor,
+// numbered and with their severity; the checks that failed with the end of their log; and how many
+// tasks are still open.
 export function fixInput(state) {
-  const findings = state.findings
-    .filter((f) => isBlocking(f) && !isForAPerson(f))
+  const forImplementer = state.findings.filter((f) => !isForAPerson(f));
+  const findings = [...forImplementer.filter(isBlocking), ...forImplementer.filter((f) => !isBlocking(f))]
     .map((f, index) => {
-      const item = { id: index + 1, category: f.category, title: f.title, requirement: f.requirement, problem: f.problem, fix: f.fix };
+      const item = { id: index + 1, category: f.category, severity: isBlocking(f) ? 'blocking' : 'minor', title: f.title, requirement: f.requirement, problem: f.problem, fix: f.fix };
       if (f.path) item.path = f.path;
       if (f.line) item.line = f.line;
       return item;
