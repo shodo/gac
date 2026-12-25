@@ -18,9 +18,9 @@
 //     and its failure comments as outdated, and resolves the threads they started (they belong to
 //     a state of the branch the new review replaces), so that only the new review is in view. Then
 //     posts the review of the last round's state, only what is left to fix: why the run ended, a
-//     summary table linking to a comment on the code for each finding (on its line, when the line
-//     is in the diff and the file has not changed since the finding was found; otherwise in the
-//     body), what the implementer said when it did not finish, the checks and the cost. It never
+//     summary table linking to a comment on the code for each finding (on its line, followed to
+//     the reviewed commit, when the line is in the diff and nobody changed it since the finding was
+//     found; otherwise in the body), what the implementer said when it did not finish, the checks and the cost. It never
 //     mentions rounds: how many the agents made is their business. What each round did, the
 //     implementer's last report and the findings the verification rejected go to the job summary;
 //   - a run that failed: a comment naming the job and step that failed, no review;
@@ -35,7 +35,7 @@
 
 import { readFileSync, appendFileSync, existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { git, gitRaw } from './lib/git.mjs';
+import { git } from './lib/git.mjs';
 import { logError, logSafe } from './lib/log.mjs';
 import { fence, wrap } from './lib/text.mjs';
 import {
@@ -110,7 +110,7 @@ const NEXT_STEP = {
 // One finding, as a comment on the code or in the body. Agent text only inside the code block.
 export function renderFindingText(finding, safe, nearLine) {
   const lines = [];
-  if (nearLine) lines.push(`Near line ${finding.line}: the file changed after this was found.`);
+  if (nearLine) lines.push(`Near line ${finding.line}: the line changed after this was found.`);
   if (finding.requirement) lines.push(`Requirement: ${finding.requirement}`);
   lines.push(`Problem: ${finding.problem}`);
   if (finding.fix) lines.push(`Fix: ${finding.fix}`);
@@ -118,23 +118,45 @@ export function renderFindingText(finding, safe, nearLine) {
   return `#${finding.number} · ${severity} · for ${forWhom(finding)} · **${finding.category}**\n\n${fence(wrap(safe(lines.join('\n'))))}`;
 }
 
-// Where a finding goes: a comment on its line when that line is in the diff and the file has not
-// changed since the commit the finding was found on (`unchangedSince`); otherwise in the body.
-// { comments: [{ number, path, line, side, body }], inBody: [finding] }.
-export function placeFindings({ findings, state, commentable, unchangedSince }) {
+// Where a line of a file is after the changes of `diff` (git diff -U0 of that file): its new
+// number, or null when the change touched the line itself or deleted the file. An empty diff
+// leaves it where it was.
+export function followLine(diff, line) {
+  if (/^\+\+\+ \/dev\/null$/m.test(diff)) return null;
+  let shift = 0;
+  for (const match of diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/gm)) {
+    const start = Number(match[1]);
+    const removed = match[2] === undefined ? 1 : Number(match[2]);
+    const added = match[3] === undefined ? 1 : Number(match[3]);
+    // With no line removed, the lines are added after line `start`.
+    if (removed === 0 ? line <= start : line < start) break;
+    if (removed > 0 && line < start + removed) return null;
+    shift += added - removed;
+  }
+  return line + shift;
+}
+
+// Where a finding goes: a comment on its line when that line is in the diff. A finding found on an
+// earlier commit follows its line to the reviewed commit (`lineNow(commit, path, line)`, a number
+// or null): when someone changed that line, it goes in the body, "near" its old line. Returns the
+// findings with their lines now, { placed, comments: [{ number, path, line, side }], inBody }.
+export function placeFindings({ findings, state, commentable, lineNow }) {
   const commitOf = new Map(state.history.map((h) => [h.round, h.commit]));
+  const placed = [];
   const comments = [];
   const inBody = [];
   for (const finding of findings) {
     const foundAt = commitOf.get(finding.round) ?? state.commit;
-    const stillThere = foundAt === state.commit || (finding.path && unchangedSince(foundAt, finding.path));
-    if (finding.path && finding.line && stillThere && commentable.get(finding.path)?.has(finding.line)) {
-      comments.push({ number: finding.number, path: finding.path, line: finding.line, side: 'RIGHT' });
+    const line = !finding.path || !finding.line ? null : foundAt === state.commit ? finding.line : lineNow(foundAt, finding.path, finding.line);
+    const now = line === null ? finding : { ...finding, line };
+    placed.push(now);
+    if (line !== null && commentable.get(finding.path)?.has(line)) {
+      comments.push({ number: finding.number, path: finding.path, line, side: 'RIGHT' });
     } else {
-      inBody.push({ ...finding, nearLine: Boolean(finding.path && finding.line && !stillThere) });
+      inBody.push({ ...now, nearLine: Boolean(finding.path && finding.line && line === null) });
     }
   }
-  return { comments, inBody };
+  return { placed, comments, inBody };
 }
 
 // A path segment for a URL in markdown: also the characters encodeURIComponent leaves that would
@@ -173,9 +195,8 @@ export function summaryTable(findings, safe, place) {
 // each finding's comment on the code (`links`: comment URLs by finding number, known once the
 // review is posted; until then the links go to the lines of the files), the findings that could not
 // be put on a line, and the checks. Nothing about rounds.
-export function renderFinal({ state, outcome, safe, commentable, unchangedSince, change, model, runUrl, blobUrl, links = new Map() }) {
-  const findings = sortFindings(state.findings);
-  const { comments, inBody } = placeFindings({ findings, state, commentable, unchangedSince });
+export function renderFinal({ state, outcome, safe, commentable, lineNow, change, model, runUrl, blobUrl, links = new Map() }) {
+  const { placed: findings, comments, inBody } = placeFindings({ findings: sortFindings(state.findings), state, commentable, lineNow });
   const byNumber = new Map(findings.map((f) => [f.number, f]));
   const place = (f, withLinks = links) => placeLink(f, { links: withLinks, blobUrl, safe, files: commentable });
   const parts = [
@@ -386,17 +407,16 @@ async function main() {
   } else {
     const safe = safeText(env.SECRET ?? '', new Set([env.CHANGE, ...publicTokens()]));
     const diff = git(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', state.base, state.commit]);
-    const unchangedSince = (commit, path) => {
+    const lineNow = (commit, path, line) => {
       try {
-        gitRaw(['diff', '--quiet', commit, state.commit, '--', path]);
-        return true;
+        return followLine(git(['-c', 'core.quotePath=false', 'diff', '-U0', '--no-color', '--no-ext-diff', commit, state.commit, '--', path]), line);
       } catch {
-        return false;
+        return null;
       }
     };
     const blobUrl = `${env.GITHUB_SERVER_URL}/${repo}/blob/${state.commit}`;
     const render = (links) => renderFinal({
-      state, outcome, safe, commentable: commentableLines(diff), unchangedSince, change: env.CHANGE, model: env.MODEL ?? '', runUrl, blobUrl, links,
+      state, outcome, safe, commentable: commentableLines(diff), lineNow, change: env.CHANGE, model: env.MODEL ?? '', runUrl, blobUrl, links,
     });
     const { body, comments } = render(new Map());
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${foldComments(body, comments)}\n${renderRunDetails(state, safe)}`);

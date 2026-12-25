@@ -24,7 +24,7 @@ const reviewOf = ({ reviews, passes, verification, outcomes = OK, commentable = 
   const outcome = concludeReview({ reviews, passes, verification, outcomes, changedFiles });
   const state = concludeRound({ round: 1, implement: false, review: true, commit: 'c'.repeat(40), base: 'b'.repeat(40), implementer: null, openTasks: 0, outcome, previous: null });
   const { body, comments } = renderFinal({
-    state, outcome: decideOutcome({ state }), safe: safeText(key, keep), commentable, unchangedSince: () => true,
+    state, outcome: decideOutcome({ state }), safe: safeText(key, keep), commentable, lineNow: (c, p, line) => line,
     change: 'add-x', model: 'opencode/m', runUrl: 'https://github.com/o/r/actions/runs/7', blobUrl: `https://github.com/o/r/blob/${'c'.repeat(40)}`,
   });
   return { body, comments, verdict: outcome.verdict, outcome, details: renderRunDetails(state, safeText(key, keep)) };
