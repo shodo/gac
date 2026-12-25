@@ -13,10 +13,10 @@ it, they do not import it.
 | Command | What it runs | When |
 | --- | --- | --- |
 | `make check` | gofmt check, `go vet`, golangci-lint (`.golangci.yml`), unit tests | Before every commit. Must pass. |
-| `make service-test` | Builds the gac Docker image, starts a real PostgreSQL with Docker Compose, then runs the service tests against the image and the adapter tests against that PostgreSQL (needs Docker with the Compose plugin) | Once, after the last task group, before declaring a change complete: it is the slowest command. A task that writes service or adapter tests checks that they compile with `go vet -tags servicetest ./service-tests/... ./internal/.../infra/...` (seconds). |
+| `make service-test` | Builds the gac Docker image, starts a real PostgreSQL with Docker Compose, then runs the service tests against the image and the adapter tests against that PostgreSQL (needs Docker with the Compose plugin) | Before opening a pull request that is not an OpenSpec change. The factory's implementer never runs it: the reviewer's workflow does, after the implementer, and asks for a fix when it fails. Whoever writes service or adapter tests checks that they compile with `go vet -tags servicetest ./service-tests/... ./internal/.../infra/...` (seconds). |
 | `make check-branch-name` | Fails if the branch touches `openspec/changes/` and is not named `change/<name>` (compares with `origin/main`: run `git fetch` first) | Before opening a pull request. |
 
-A change is complete only when every command above passes.
+A change is complete only when every command above passes (for an OpenSpec change made by the factory, `make service-test` runs in the reviewer's workflow).
 
 ## Workflow
 
@@ -157,7 +157,11 @@ Every test:
   comments go in the loop body;
 - tests gac's code, not Go: never write a test that only checks a guarantee of the language or
   the standard library (for example that two `errors.New` sentinels do not match with
-  `errors.Is`).
+  `errors.Is`);
+- fails when the behaviour it claims to verify is removed. Assert on what only that behaviour
+  produces (the specific error or message, the state left unchanged after an earlier valid step),
+  not only on an outcome that another path also produces, and do not add checks that pass for any
+  implementation.
 
 For every `*app.Error` a use case can return, a test checks that its public message does not
 contain the value received.

@@ -1,0 +1,22 @@
+// OpenCode permissions for the reviewer. factory-round.yml copies this file to the global
+// OpenCode config directory, read-only, before the agent runs; it is never committed there.
+//
+// Allowlist, like the implementer's (see implementer.jsonc for why a denylist is not enough), but
+// read-only and with no way to run the branch's code: the agent has the model API key, and code
+// it ran could read it. The workflow runs make check and make service-test itself, in jobs of
+// their own without the key, and gives the agent their logs. The shell is only for git commands
+// that read history; the options that write a file (--output) or run a configured program
+// (--ext-diff, --textconv) are denied. The last matching rule wins.
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "deny" },
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "shell", "resource": "git diff *", "effect": "allow" },
+    { "action": "shell", "resource": "git log *", "effect": "allow" },
+    { "action": "shell", "resource": "git show *", "effect": "allow" },
+    { "action": "shell", "resource": "*--output*", "effect": "deny" },
+    { "action": "shell", "resource": "*--ext-diff*", "effect": "deny" },
+    { "action": "shell", "resource": "*--textconv*", "effect": "deny" }
+  ]
+}
