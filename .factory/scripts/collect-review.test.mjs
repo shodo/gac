@@ -91,6 +91,9 @@ test('answerCheck asks for the answer again only when the message attempts the J
   // Assert
   assert.equal(gaveUp.readable, false);
   assert.equal(gaveUp.retry, false);
+  // A message cut at its limit would be cut again.
+  const cut = answerCheck({ message: `\`\`\`json\n{"verdict": "request_changes", "summary": "${'x'.repeat(60000)}` }, [{ sessionID: 'ses_abc123' }]);
+  assert.equal(cut.retry, false);
 });
 
 test('guardRetry keeps an answer sent again only when it reports at least what the first did', () => {

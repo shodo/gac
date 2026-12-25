@@ -77,12 +77,17 @@ const TURNED = '[left out: the answer sent again reports less than the first]';
 // the session to continue when it cannot: { readable, error, session, retry }. The session id comes
 // from the events, and only an id of the expected form is kept. retry only when the message is an
 // attempt at the review's JSON: not when the agent ended with something else, such as a question
-// or a note that it could not finish.
+// or a note that it could not finish; and not when the message was cut at MAX_MESSAGE_CHARS, which
+// an answer sent again would be as well, and which leaves guardRetry less to count.
+//
+// The guard compares answers of the same agent, which reads the branch's code and is untrusted in
+// both: an agent steered by that code could approve in its first answer as well. It is there for an
+// answer sent again that loses findings by mistake, not to stop such an agent.
 export function answerCheck(file, events) {
   const { error } = parseReview(file.message);
   const ids = events.map((e) => e.sessionID).filter((id) => typeof id === 'string' && SESSION_ID.test(id));
   const session = ids.length > 0 ? ids[ids.length - 1] : '';
-  const attempt = /```json/.test(file.message) || /"verdict"\s*:/.test(file.message);
+  const attempt = (/```json/.test(file.message) || /"verdict"\s*:/.test(file.message)) && file.message.length < MAX_MESSAGE_CHARS;
   return { readable: !error, error: error ?? '', session, retry: Boolean(error) && session !== '' && attempt };
 }
 
