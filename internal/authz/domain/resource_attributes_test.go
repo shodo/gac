@@ -265,6 +265,7 @@ func TestResourceAttributes_ApplyRejectsAZeroValue(t *testing.T) {
 		team: mustStringValue(t, "A"),
 	})
 	changes := mustAttributeChanges(t,
+		domain.SetAttribute(team, mustStringValue(t, "B")),
 		domain.SetAttribute(mustAttributeName(t, "draft"), domain.AttributeValue{}),
 	)
 
