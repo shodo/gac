@@ -516,7 +516,7 @@ func TestRecordAboveDomainNestingLimitReachesTheUpdaterAsRawText(t *testing.T) {
 func TestOversizedPatchBodyIsRejected(t *testing.T) {
 	// Setup
 	valid := `{"team":"A"}`
-	body := valid + strings.Repeat(" ", 1048577-len(valid))
+	body := valid + strings.Repeat(" ", 65537-len(valid))
 	updater := &fakeResourceAttributesUpdater{}
 	mux := newAttributesTestMux(&fakeResourceAttributesGetter{}, updater, nil)
 
@@ -534,7 +534,7 @@ func TestOversizedPatchBodyIsRejected(t *testing.T) {
 func TestPatchBodyAtTheLimitIsAccepted(t *testing.T) {
 	// Setup
 	valid := `{"team":"A"}`
-	body := valid + strings.Repeat(" ", 1048576-len(valid))
+	body := valid + strings.Repeat(" ", 65536-len(valid))
 	updater := &fakeResourceAttributesUpdater{
 		attributes: mustTestResourceAttributes(t, "acme", "document", "42",
 			map[domain.AttributeName]domain.AttributeValue{

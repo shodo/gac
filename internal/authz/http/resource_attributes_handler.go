@@ -15,7 +15,7 @@ import (
 
 const (
 	attributesPathMethods = "GET, HEAD, PATCH"
-	maxPatchBodyBytes     = 1048576
+	maxPatchBodyBytes     = 65536
 	jsonRecordOpen        = '{'
 	jsonRecordClose       = '}'
 	jsonNull              = "null"

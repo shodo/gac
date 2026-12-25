@@ -86,10 +86,10 @@ this change writes no domain, persistence or migration code. Tests are black-box
 
 ## 7. Patch body limit (review finding 2)
 
-- [ ] 7.1 Set `maxPatchBodyBytes` to 65536 in
+- [x] 7.1 Set `maxPatchBodyBytes` to 65536 in
   `internal/authz/http/resource_attributes_handler.go` (design D3) and update the tests "Oversized
   patch body is rejected" and "Patch body at the limit is accepted"; `make check` passes
-- [ ] 7.2 In `README.md`, replace the 1048576-byte (1 MiB) limit with 65536 bytes (64 KiB) and say
+- [x] 7.2 In `README.md`, replace the 1048576-byte (1 MiB) limit with 65536 bytes (64 KiB) and say
   that each service patches only the attributes it owns; `make check` passes
 
 ## 8. Verification after the review
