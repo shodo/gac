@@ -45,8 +45,8 @@ rejected with an "invalid attribute value" error.
 - **THEN** it is rejected with an "invalid attribute value" error
 
 ### Requirement: Set attribute values
-A `set` SHALL hold any number of distinct elements, none included, all scalars of the same kind. Two
-sets SHALL be equal when they hold the same elements, whatever their order.
+A `set` SHALL hold zero or more distinct elements, all scalars of the same kind (no set or record
+among them). Two sets SHALL be equal when they hold the same elements, whatever their order.
 
 #### Scenario: Set of one scalar kind is accepted
 - **WHEN** sets of the strings `"a"` and `"b"`, of the longs `1` and `2`, and an empty set are built
@@ -70,7 +70,10 @@ sets SHALL be equal when they hold the same elements, whatever their order.
 
 ### Requirement: Record attribute values
 A `record` SHALL map 0 or more field names to values of any kind, scalars, sets and records
-included. Field names SHALL follow the attribute name rules. Records MAY be nested to any depth.
+included. Field names SHALL follow the attribute name rules. A record SHALL be nested at most 32
+levels deep: a record with no record among its field values is 1 level deep, and a record holding
+a record of N levels is N+1 levels deep. A deeper record SHALL be rejected with an "invalid
+attribute value" error.
 
 #### Scenario: Nested record is accepted
 - **WHEN** a record with the field `geo` holding a record with the field `country` set to the string
@@ -86,8 +89,12 @@ included. Field names SHALL follow the attribute name rules. Records MAY be nest
 - **THEN** it is rejected with an "invalid attribute value" error
 
 #### Scenario: Deeply nested record is accepted
-- **WHEN** a record nested 10 levels deep is built
+- **WHEN** a record nested 32 levels deep is built
 - **THEN** it is created
+
+#### Scenario: Record nested too deep is rejected
+- **WHEN** a record nested 33 levels deep is built
+- **THEN** it is rejected with an "invalid attribute value" error
 
 ### Requirement: Parsing an attribute value from JSON
 gac SHALL parse a JSON text into an attribute value, inferring its kind: a JSON string is a
@@ -111,6 +118,12 @@ an "invalid attribute value" error.
 #### Scenario: Duplicate field name is rejected
 - **WHEN** the JSON text `{"a":1,"a":2}`, or `{"geo":{"a":1,"a":2}}`, is parsed
 - **THEN** it is rejected with an "invalid attribute value" error
+
+#### Scenario: JSON record nested too deep is rejected
+- **WHEN** the JSON text of a record nested 33 levels deep, and that of a record nested 100000
+  levels deep, are parsed
+- **THEN** each is rejected with an "invalid attribute value" error, while the JSON text of a record
+  nested 32 levels deep is parsed as a record
 
 #### Scenario: Malformed JSON is rejected
 - **WHEN** the JSON texts `{`, an empty text, and `1 2` are parsed

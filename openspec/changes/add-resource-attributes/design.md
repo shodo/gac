@@ -55,7 +55,8 @@ const ( KindString AttributeKind = iota + 1; KindLong; KindBoolean; KindSet; Kin
 func (k AttributeKind) String() string // "string", "long", "boolean", "set", "record"
 
 type AttributeValue struct { kind AttributeKind; text string; long int64; boolean bool;
-                             elements []AttributeValue; fields map[AttributeName]AttributeValue }
+                             elements []AttributeValue; fields map[AttributeName]AttributeValue;
+                             depth int }  // record depth; 0 for every other kind
 
 func NewStringValue(text string) (AttributeValue, error)   // valid UTF-8, no U+0000
 func NewLongValue(n int64) (AttributeValue, error)         // |n| <= maxSafeLong
@@ -77,9 +78,25 @@ func (v AttributeValue) Equal(other AttributeValue) bool
 - `NewSetValue` checks that elements are scalars of one kind and distinct, then stores them sorted
   (D3 order), so equality and the JSON form need no further sorting.
 - `NewRecordValue` copies the map. Field names are already valid, being `AttributeName`s.
-- No limit on the number of set elements, the depth of a record or the size of a value: how big
-  attributes get is up to whoever designs the resources. One request is bounded by the HTTP body
-  limit of `add-resource-attributes-api` (1 MiB).
+- Record depth: constant `maxRecordDepth = 32` next to the code. `NewRecordValue` computes the
+  record's depth as 1 plus the largest `depth` among its field values (0 for scalars and sets) and
+  stores it, so checking a new record costs one pass over its own fields, not over the whole tree;
+  above `maxRecordDepth` it fails wrapping `ErrInvalidAttributeValue` with the message
+  `record: must be nested at most 32 levels`.
+- Why a depth limit when there is no other: depth was never really unlimited. `encoding/json`
+  stops at 10000 levels and reports it as malformed JSON (measured: 10000 accepted, 10001 refused),
+  and PostgreSQL 18 refuses `jsonb` nested 20000 levels with `stack depth limit exceeded` under the
+  default `max_stack_depth` of 2MB (measured: 10000 accepted), a setting the operator can lower.
+  The request size does not bound it either: one level of record costs 6 bytes (`{"a":` and `}`),
+  so 1 MiB holds about 175000 levels. An explicit limit gives a clear error, does not depend on the
+  database's configuration, and bounds the recursion of the parser, of `Equal`, of `MarshalJSON`
+  and of the future policy engine. 32 is far above any realistic record and far below both
+  limits. Raising it later is backward compatible; lowering it is not.
+- No limit on the number of set elements or the size of a value: how big attributes get is up to
+  whoever designs the resources. One request is bounded by the HTTP body limit of
+  `add-resource-attributes-api` (1 MiB). A limit on the size of one value equal to that body limit
+  was considered and rejected: it would refuse nothing the body limit does not already refuse, and
+  would tie the domain to a transport setting.
 - Why one struct: the kinds are few and fixed, equality and the JSON form are written once, and the
   zero value (kind 0) is recognisably invalid, as `ResourceURN{}` is. Alternative: a sealed interface
   with one type per kind, which the future engine would `switch` on; rejected for now because it
@@ -101,7 +118,10 @@ func (v AttributeValue) MarshalJSON() ([]byte, error)   // canonical form
   - `json.Delim('[')` → set: an element that starts with `[` or `{` is rejected at once, without
     parsing it, since sets hold scalars only (no recursion on nested arrays);
   - `json.Delim('{')` → record, tracking field names to reject a duplicate (`encoding/json` alone
-    keeps the last one silently);
+    keeps the last one silently). The parser passes the current record depth down the recursion
+    and rejects a `{` that would open level 33 at once, with the `maxRecordDepth` error of D2,
+    without reading further: the work stays bounded, and the error is the depth rule rather than
+    the "malformed JSON" `encoding/json` reports past its own 10000 levels;
   - `json.Number` → long only if the literal matches `^-?(0|[1-9][0-9]*)$` and fits `ParseInt`; a
     fraction or exponent (`3.0`, `3e0`) is rejected rather than converted, so that a future
     `decimal` kind cannot change what an accepted text means;
@@ -218,9 +238,10 @@ DROP TABLE resource_attributes;
 - The `kind` column is stored although JSON shows the kind today: kinds that JSON cannot tell apart
   (a future `datetime` is a JSON string) will need it, and the check keeps a direct write from
   storing a value whose kind the adapter would misread.
-- There is no limit on count, size, set elements or depth. The value rules (scalar kinds, distinct
-  set elements, valid field names) are domain rules only: expressing them in `CHECK`s would
-  duplicate the parser in SQL. A row that breaks them is reported by the adapter as "other failure"
+- There is no limit on count, size or set elements. The value rules (scalar kinds, distinct set
+  elements, valid field names, record depth) are domain rules only: expressing them in `CHECK`s
+  would duplicate the parser in SQL. At 32 levels a record is far below the depth PostgreSQL's
+  `jsonb` accepts (D2). A row that breaks them is reported by the adapter as "other failure"
   when read (D7).
 - `jsonb` does not keep key order or duplicates and stores numbers as `numeric`: the adapter
   re-parses every value through `ParseAttributeValue`, which restores the canonical form, and longs
@@ -264,10 +285,26 @@ ON CONFLICT (resource_id, name) DO UPDATE SET kind = EXCLUDED.kind, value = EXCL
   delete never turns into a foreign key failure. It is weaker than `FOR UPDATE`: it does not
   conflict with `FOR KEY SHARE`, which the foreign key check of an attribute insert takes on the
   resource row, so it blocks no more than needed.
-- The deferred rollback may use the caller's context: if the context is cancelled, pgx closes the
-  connection and the pool discards it, so PostgreSQL ends the transaction and releases the lock
-  (checked against pgx v5.13.0: `Rollback` failure calls `die()`, `Release` destroys a connection
-  that is not idle).
+- The deferred rollback does not use the caller's context: it runs on
+  `context.WithoutCancel(ctx)` bounded by `rollbackTimeout = 1 * time.Second`. The rollback matters
+  most when `Update` fails because the caller's context was cancelled or timed out (client gone,
+  request deadline): a rollback on that same context fails before sending anything. pgx then closes
+  the connection and the pool discards it (checked against pgx v5.13.0: `Rollback` failure calls
+  `die()`, `Release` destroys a connection that is not idle), so PostgreSQL still ends the
+  transaction and releases the lock, but by disconnection: a pooled connection is lost and must be
+  reopened, and under many cancellations the pool churns. With its own context the rollback is a
+  normal `ROLLBACK`: the lock is released at once and the connection goes back to the pool.
+  `WithoutCancel` keeps the caller's context values (tracing); the timeout bounds the wait if the
+  database does not answer, after which pgx closes the connection as before. After a successful
+  commit the rollback is a no-op.
+- Why 1 second: a rollback is one round trip, about a millisecond normally, so the timeout only
+  matters when PostgreSQL does not answer. Then every failed `Update` holds its goroutine and a
+  pooled connection until the timeout, often for a client that is already gone, and the pool
+  drains faster during the outage. Expiring early costs nothing in correctness: pgx closes the
+  connection and PostgreSQL still ends the transaction. 1 second stays below the readiness
+  check's `DefaultCheckTimeout` (2 seconds for a ping, also one round trip), so a rollback never
+  waits for a database that gac already reports as not ready. 5 seconds was considered and
+  rejected for that reason.
 - Every row read is rebuilt with `NewAttributeName` and `ParseAttributeValue`, and its `kind`
   compared with the parsed kind; a failure is "other failure" (not wrapping a domain sentinel), as
   for stored resources.
@@ -284,15 +321,21 @@ Each scenario at the lowest level that can verify it, named after it:
   test fails if the internal slice or map is returned); `attribute_json_test.go` (parsing and JSON
   form scenarios, including round trip for each kind, invalid UTF-8 given as raw bytes, a parsed
   record with the field name `cost-center` failing with `ErrInvalidAttributeValue` and not
-  `ErrInvalidAttributeName`, and 100000 nested `[` rejected); `resource_attributes_test.go`
+  `ErrInvalidAttributeName`, and 100000 nested `[` rejected; "JSON record nested too deep is
+  rejected" checks, for 33 and 100000 levels, that the error is the depth rule (its message names
+  the 32 levels), not "malformed JSON", so that the test fails if the parser relied on the limit of
+  `encoding/json`); "Deeply nested record is accepted" and "Record nested too deep is rejected"
+  build records with `NewRecordValue`, at 32 and 33 levels, in `attribute_value_test.go`;
+  `resource_attributes_test.go`
   ("Several attributes change at once", "Removing an attribute", "Changing many attributes at
   once", "Name changed twice is rejected", the zero-URN and zero-value guards, `Names()` sorted);
   the table of "Errors are not mixed" for the domain rows (each error matches its sentinel and no
   other).
 - **Adapter tests** in `resource_attributes_repository_db_test.go`: "New resource has no
   attributes", "Attributes of an unknown resource are not found", "Changing the attributes of an
-  unknown resource is not found", a set-then-get round trip of every kind, "Several attributes
-  change at once" and "Removing an attribute" on a stored resource (overwrite, remove, and both in
+  unknown resource is not found", a set-then-get round trip of every kind and of a record nested
+  32 levels deep (PostgreSQL stores and returns the deepest record the domain accepts), "Several
+  attributes change at once" and "Removing an attribute" on a stored resource (overwrite, remove, and both in
   one call, read back with `Get`), "Changing many attributes at once" (1000 names), an error
   returned by `change` writes nothing, a database failure after the delete statement (a temporary
   trigger rejects the upsert) leaving the original attributes unchanged, "Concurrent changes to
@@ -331,7 +374,9 @@ Each scenario at the lowest level that can verify it, named after it:
 - [No limit on the number or size of attributes] → How big attributes get is up to whoever designs
   the resources: a very large attribute makes every decision on its resource slower and its changes
   longer, for every tenant sharing gac. One request is bounded by the HTTP body limit of the API
-  change. Adding limits later is not backward compatible with data already stored.
+  change, but successive requests add up: the attributes of one resource can grow without bound.
+  Adding limits later is not backward compatible with data already stored; if one is needed, it
+  belongs on the total size of a resource's attributes, checked in `Apply`, not on one value.
 - [Parser memory] → Token-by-token decoding allocates about 200 bytes per input byte on a large set
   (measured: 103 MB for a 512 KiB array of zeros), so a 1 MiB request can allocate about 200 MB
   before it is stored or rejected. Accepted for now; if it shows up under load, decode with fewer

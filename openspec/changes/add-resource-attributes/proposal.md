@@ -13,11 +13,13 @@ text, or parses the same value two ways, makes wrong decisions silently.
 
 - A resource can have attributes: named, typed values. Kinds: `string`, `long` (an integer from
   -(2^53-1) to 2^53-1), `boolean`, `set` (distinct values of one scalar kind) and `record` (named
-  values of any kind, nested).
+  values of any kind, nested at most 32 levels deep).
 - Attribute names are 1 to 64 characters, start with an ASCII letter, then letters, digits and
   `_`; they are case-sensitive and never normalized. Record field names follow the same rule.
-- No limit on the number of attributes of a resource, the size of a value, the elements of a set
-  or the depth of a record: how big attributes get is up to whoever designs the resources.
+- No limit on the number of attributes of a resource, the size of a value or the elements of a
+  set: how big attributes get is up to whoever designs the resources. The depth of a record is
+  limited, because the JSON parser and PostgreSQL already stop at a depth of their own, and the
+  size of a request does not bound the depth.
 - An attribute value has a JSON form, from which its kind is inferred (`"a"` string, `42` long,
   `true` boolean, `[...]` set, `{...}` record). `null`, numbers that are not integer literals and
   duplicate field names are rejected.
