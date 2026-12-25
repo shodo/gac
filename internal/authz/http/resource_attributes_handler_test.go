@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -415,6 +416,43 @@ func TestPatchMembersReachTheUpdaterInBodyOrder(t *testing.T) {
 		{name: "team", value: `"B"`},
 		{name: "tags", value: `["x","a"]`},
 	})
+}
+
+// TestPatchContentTypeIsNotChecked verifies PATCH accepts a body whatever its Content-Type
+// header, because the spec says the request's Content-Type is not checked.
+func TestPatchContentTypeIsNotChecked(t *testing.T) {
+	cases := []struct {
+		name        string
+		contentType string
+	}{
+		{"merge patch", "application/merge-patch+json"},
+		{"plain text", "text/plain"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Setup
+			updater := &fakeResourceAttributesUpdater{
+				attributes: mustTestResourceAttributes(t, "acme", "document", "42",
+					map[domain.AttributeName]domain.AttributeValue{
+						mustTestAttributeName(t, "team"): mustTestStringValue(t, "A"),
+					}),
+			}
+			mux := newAttributesTestMux(&fakeResourceAttributesGetter{}, updater, nil)
+			req := httptest.NewRequest(http.MethodPatch,
+				"/api/v1/resources/acme/document/42/attributes", strings.NewReader(`{"team":"A"}`))
+			req.Header.Set("Content-Type", tc.contentType)
+			rec := httptest.NewRecorder()
+
+			// SUT
+			mux.ServeHTTP(rec, req)
+
+			// Assert
+			assertJSON(t, rec, http.StatusOK, `{"team":"A"}`)
+			if !updater.called {
+				t.Error("updater was not called")
+			}
+		})
+	}
 }
 
 // TestMalformedPatchBodyIsRejected verifies every malformed patch body answers 400 with the JSON
