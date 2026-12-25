@@ -93,17 +93,25 @@ test('answerCheck asks for the answer again only when the message attempts the J
   assert.equal(gaveUp.retry, false);
 });
 
-test('guardRetry leaves out an answer sent again that approves where the first asked for changes', () => {
+test('guardRetry keeps an answer sent again only when it reports at least what the first did', () => {
   // Setup
-  const first = '```json\n{"verdict": "request_changes", "findings": [{"problem":"p"\n"fix":"f"}]}\n```';
-  const approve = { message: '```json\n{"verdict":"approve","summary":"s","examined":[],"findings":[]}\n```' };
-  const changes = { message: '```json\n{"verdict":"request_changes","summary":"s","examined":[],"findings":[{"category":"bug","problem":"p"}]}\n```' };
-  // SUT
-  const turned = guardRetry(approve, first);
-  const kept = guardRetry(changes, first);
-  const firstApproved = guardRetry(approve, first.replace('request_changes', 'approve'));
-  // Assert
-  assert.match(turned.message, /left out: the answer sent again approves/);
-  assert.equal(kept.message, changes.message);
-  assert.equal(firstApproved.message, approve.message);
+  const review = (verdict, findings) => ({ message: `\`\`\`json\n${JSON.stringify({ verdict, summary: 's', examined: [], findings })}\n\`\`\`` });
+  const blocking = { category: 'bug', severity: 'blocking', problem: 'p' };
+  const minorOne = { category: 'bug', severity: 'minor', problem: 'q' };
+  // Two findings, one minor, with a missing comma: not parseable.
+  const first = '```json\n{"verdict": "request_changes", "findings": [{"severity": "blocking", "problem": "p"\n"fix": "f"}, {"severity": "minor", "problem": "q"}]}\n```';
+  const cleanApproval = '```json\n{"verdict": "approve", "summary": "s", "findings": []\n"examined": []}\n```';
+  // SUT and Assert
+  const left = (file, firstMessage) => guardRetry(file, firstMessage).message.includes('left out');
+  assert.equal(left(review('request_changes', [blocking, minorOne]), first), false);
+  assert.equal(left(review('request_changes', [blocking, blocking]), first), false);
+  // Fewer findings, a blocking one turned minor, or an approval: left out.
+  assert.equal(left(review('request_changes', [blocking]), first), true);
+  assert.equal(left(review('request_changes', [minorOne, minorOne]), first), true);
+  assert.equal(left(review('approve', []), first), true);
+  // An approval only after a plain approval with no finding.
+  assert.equal(left(review('approve', []), cleanApproval), false);
+  assert.equal(left(review('approve', []), '```json\n{"verdict": "maybe"\n}\n```'), true);
+  assert.equal(left(review('approve', []), '```json\n{findings: [{problem: "p"}]\n}\n```'), true);
+  assert.equal(left(review('approve', []), '```json\n{"findings": []\n}\n```'), true);
 });

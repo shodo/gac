@@ -22,8 +22,8 @@
 // (fixed texts of parseReview, never the agent's), session=<the OpenCode session id> and
 // retry=true|false, so that the workflow can ask the agent, once, to send its answer again.
 // FIRST_REVIEW names the review.json of the first answer, when this one was sent again: an answer
-// sent again that approves where the first asked for changes is left out, so the pass has no
-// usable result.
+// sent again that reports less than the first is left out (guardRetry), so the pass has no usable
+// result and runs again in full in the next round.
 //
 // Runs in the review job, after the agent. The logs were written by the branch's code and the
 // message by the agent: the conclude and finish jobs validate and redact them again.
@@ -71,7 +71,7 @@ export function reviewFile({ summary, checks, key, keep }) {
 }
 
 const SESSION_ID = /^ses_[A-Za-z0-9]{1,64}$/;
-const TURNED = '[left out: the answer sent again approves where the first asked for changes]';
+const TURNED = '[left out: the answer sent again reports less than the first]';
 
 // Whether the conclude job can read the review's message (the one written to review.json), and
 // the session to continue when it cannot: { readable, error, session, retry }. The session id comes
@@ -86,11 +86,24 @@ export function answerCheck(file, events) {
   return { readable: !error, error: error ?? '', session, retry: Boolean(error) && session !== '' && attempt };
 }
 
-// The review file of an answer sent again, compared with the first answer's message: an approval
-// where the first asked for changes is left out.
+// The review file of an answer sent again, checked against the first answer's message, which could
+// not be parsed: its findings and verdict are counted by their keys. The answer sent again is kept
+// only when it reports at least as much: an approval only when the first plainly approved with no
+// finding; otherwise at least as many findings, and as many not marked minor, as the first has.
+// Anything else is left out: it fails closed, the pass running again in full in the next round.
 export function guardRetry(file, firstMessage) {
-  const askedForChanges = /"verdict"\s*:\s*"request_changes"/.test(firstMessage ?? '');
-  return askedForChanges && parseReview(file.message).verdict === 'approve' ? { ...file, message: TURNED } : file;
+  const parsed = parseReview(file.message);
+  if (parsed.error) return file;
+  const first = firstMessage ?? '';
+  const count = (pattern) => (first.match(pattern) ?? []).length;
+  const findings = count(/["']?problem["']?\s*:/g);
+  const minor = count(/["']?severity["']?\s*:\s*["']minor["']/g);
+  const blocking = Math.max(0, findings - minor);
+  const resentBlocking = parsed.findings.filter((f) => f.severity !== 'minor').length;
+  const kept = parsed.verdict === 'approve'
+    ? findings === 0 && /"verdict"\s*:\s*"approve"/.test(first) && !/request_changes/i.test(first)
+    : parsed.findings.length >= findings && resentBlocking >= blocking;
+  return kept ? file : { ...file, message: TURNED };
 }
 
 function main() {
