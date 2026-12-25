@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { decideNext, carriedFindings, concludeRound, fixInput } from './conclude-round.mjs';
+import { decideNext, nextPasses, carriedFindings, fixBase, concludeRound, fixInput } from './conclude-round.mjs';
 import { parseStatus, countOpenTasks, readAgentReport } from './lib/implementer.mjs';
 
 const C1 = '1'.repeat(40);
@@ -17,11 +17,13 @@ const minor = (extra = {}) => bug({ severity: 'minor', ...extra });
 // A review outcome as concludeReview returns it.
 const outcome = (findings = [], extra = {}) => ({
   verdict: findings.some((f) => f.severity !== 'minor') ? 'request_changes' : 'approve',
-  checks: [], findings, rejected: [], duplicates: 0, failed: [], unexplained: 0, missing: 0,
+  checks: [], findings, rejected: [], duplicates: 0, failed: [], unexplained: 0, missing: 0, incomplete: [],
   passes: [{ pass: 'code', steps: 3, cost: 0.1, findings: findings.length, error: null, summary: 's', unread: [] }],
   verification: { steps: 2, cost: 0.05, error: null },
   ...extra,
 });
+// A pass without a usable result, as concludeReview lists it.
+const NO_JSON = { pass: 'concurrency', reason: 'the final message holds no valid JSON' };
 const next = (extra) => decideNext({ implement: true, review: true, implementer: DONE, openTasks: 0, outcome: outcome(), findings: [], ...extra });
 
 // The loop goes on only while the implementer has something to fix, and stops for a person.
@@ -34,14 +36,32 @@ test('decideNext asks for another round only for work the implementer can do', (
   assert.equal(next({ findings: [design(), bug()] }), 'implement');
   assert.equal(next({ outcome: outcome([], { failed: [{ name: 'service-test' }] }) }), 'implement');
   assert.equal(next({ openTasks: 2 }), 'implement');
-  assert.equal(next({ outcome: outcome([], { unexplained: 1, verdict: 'request_changes' }) }), 'needs-human');
 });
 
-// The later rounds run only the fixes pass: what an unreadable pass missed would never be reviewed.
-test('decideNext stops for a person when a pass gave no usable result, even with work for the implementer', () => {
+// What a pass without a usable result was there to look at has not been looked at: it runs again in
+// the next round when the implementer has work; otherwise a person looks, and the run is never
+// complete.
+test('decideNext runs again a pass that gave no usable result only in a round with work for the implementer', () => {
+  // Setup
+  const unreadable = { pass: 'tests', reason: '1 of its findings could not be read' };
   // SUT and Assert
-  assert.equal(next({ findings: [bug()], outcome: outcome([bug()], { missing: 1 }) }), 'needs-human');
-  assert.equal(next({ findings: [bug()], outcome: outcome([bug()], { unexplained: 1 }) }), 'needs-human');
+  assert.equal(next({ findings: [bug()], outcome: outcome([bug()], { missing: 1, incomplete: [NO_JSON] }) }), 'implement');
+  assert.equal(next({ outcome: outcome([], { verdict: null, missing: 1, incomplete: [NO_JSON] }), openTasks: 1 }), 'implement');
+  assert.equal(next({ outcome: outcome([], { missing: 1, incomplete: [NO_JSON] }) }), 'needs-human');
+  assert.equal(next({ outcome: outcome([], { verdict: null, missing: 1, incomplete: [NO_JSON] }) }), 'needs-human');
+  assert.equal(next({ outcome: outcome([], { unexplained: 1, verdict: 'request_changes', incomplete: [unreadable] }) }), 'needs-human');
+  assert.equal(next({ findings: [design()], outcome: outcome([design()], { missing: 1, incomplete: [NO_JSON] }) }), 'needs-human');
+  // A blocked implementer still stops the run.
+  assert.equal(next({ implementer: { ...DONE, status: 'BLOCKED' }, outcome: outcome([], { missing: 1, incomplete: [NO_JSON] }) }), 'needs-human');
+});
+
+test('nextPasses runs the fixes pass and the passes to run again, only when a round follows', () => {
+  // SUT and Assert
+  assert.deepEqual(nextPasses('implement', []), ['fixes']);
+  assert.deepEqual(nextPasses('implement', [NO_JSON]), ['concurrency', 'fixes']);
+  assert.deepEqual(nextPasses('implement', [{ pass: 'nope', reason: 'x' }]), ['fixes']);
+  assert.deepEqual(nextPasses('needs-human', [NO_JSON]), []);
+  assert.deepEqual(nextPasses('complete', []), []);
 });
 
 test('decideNext stops for a person when the implementer did not finish or nothing was reviewed', () => {
@@ -49,7 +69,7 @@ test('decideNext stops for a person when the implementer did not finish or nothi
   assert.equal(next({ implementer: { ...DONE, status: 'BLOCKED' }, findings: [bug()] }), 'needs-human');
   assert.equal(next({ implementer: null }), 'needs-human');
   assert.equal(next({ review: false, outcome: null }), 'needs-human');
-  assert.equal(next({ outcome: outcome([], { verdict: null, missing: 1 }) }), 'needs-human');
+  assert.equal(next({ outcome: outcome([], { verdict: null }) }), 'needs-human');
   // A review-only round does not look at the implementer.
   assert.equal(next({ implement: false, implementer: null }), 'complete');
 });
@@ -64,6 +84,59 @@ test('carriedFindings keeps the findings the implementer was not asked to fix', 
   // Assert
   assert.deepEqual(carried.map((f) => f.problem), ['b', 'c']);
   assert.deepEqual(carriedFindings(null), []);
+});
+
+// A pass that runs again reports its own findings anew; the findings the fixes pass had to check
+// stay open when it gave no usable result.
+test('carriedFindings drops the findings of a pass that ran again and keeps those the fixes pass did not check', () => {
+  // Setup
+  const previous = {
+    findings: [
+      bug({ problem: 'a' }),
+      design({ problem: 'b' }),
+      minor({ problem: 'c', pass: 'concurrency' }),
+      bug({ problem: 'd', pass: 'concurrency', category: 'test-useless' }),
+    ],
+  };
+  // SUT
+  const rerun = carriedFindings(previous, ['concurrency', 'fixes'], []);
+  const fixesUnusable = carriedFindings(previous, ['fixes'], [{ pass: 'fixes', reason: 'the pass left no result' }]);
+  const reviewOnly = carriedFindings(previous, ['concurrency'], []);
+  const rerunUnusable = carriedFindings(previous, ['concurrency', 'fixes'], [NO_JSON]);
+  // Assert
+  assert.deepEqual(rerun.map((f) => f.problem), ['b']);
+  assert.deepEqual(fixesUnusable.map((f) => f.problem), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(reviewOnly.map((f) => f.problem), ['a', 'b']);
+  // A pass that ran again without a usable result reported nothing anew: its findings stay, but
+  // for the blocking ones of the implementer, which the usable fixes pass checked.
+  assert.deepEqual(rerunUnusable.map((f) => f.problem), ['b', 'c']);
+});
+
+// The next fixes pass must see in its diff every change of the implementer that no usable pass
+// has looked at.
+test('fixBase moves to the round\'s commit only after a usable review of the work', () => {
+  // Setup
+  const C3 = '3'.repeat(40);
+  const previous = { commit: C2, fixBase: C1 };
+  const unusable = [{ pass: 'fixes', reason: 'the final message holds no valid JSON' }];
+  // SUT and Assert
+  assert.equal(fixBase({ round: 1, commit: C1, previous: null, ran: ['spec'], incomplete: [] }), C1);
+  assert.equal(fixBase({ round: 3, commit: C3, previous, ran: ['fixes'], incomplete: [] }), C3);
+  assert.equal(fixBase({ round: 3, commit: C3, previous, ran: ['fixes'], incomplete: unusable }), C1);
+  assert.equal(fixBase({ round: 3, commit: C3, previous: { commit: C2 }, ran: ['fixes'], incomplete: unusable }), C2);
+  assert.equal(fixBase({ round: 3, commit: C2, previous, ran: ['concurrency'], incomplete: [] }), C1);
+});
+
+test('concludeRound records the passes to run again in the next round', () => {
+  // Setup
+  const found = outcome([bug()], { missing: 1, incomplete: [NO_JSON] });
+  // SUT
+  const state = concludeRound({ round: 1, implement: true, review: true, commit: C1, base: C2, implementer: DONE, openTasks: 0, outcome: found, previous: null, ran: ['code', 'concurrency'] });
+  // Assert
+  assert.equal(state.next, 'implement');
+  assert.deepEqual(state.incomplete, [NO_JSON]);
+  assert.deepEqual(state.nextPasses, ['concurrency', 'fixes']);
+  assert.deepEqual(state.history[0].review.incomplete, ['concurrency']);
 });
 
 test('concludeRound carries the earlier findings for a person and records each round', () => {

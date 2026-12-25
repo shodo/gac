@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { tail, checkResult, reviewFile } from './collect-review.mjs';
+import { tail, checkResult, reviewFile, answerCheck, guardRetry } from './collect-review.mjs';
 import { publicTokens } from './lib/public-tokens.mjs';
 import { newRepo } from './testing/repo.mjs';
 
@@ -63,4 +63,58 @@ test('publicTokens collects the long words of tracked files and paths only', (t)
   assert.ok(tokens.has('TestAttributesRejectTooMany'));
   assert.ok(tokens.has('resource_repository_db_test'));
   assert.ok(!tokens.has('secretlookingtoken1234567890'));
+});
+
+// The answer is checked as the conclude job will read it; the session to continue is only an id of
+// the expected form, so the workflow can ask the agent once to send its answer again.
+test('answerCheck says whether the review can be read and which session to continue', () => {
+  // Setup
+  const valid = { message: '```json\n{"verdict":"approve","summary":"s","examined":[],"findings":[]}\n```' };
+  const broken = { message: '```json\n{"verdict":"request_changes","findings":[{"problem":"p"\n"fix":"f"}]}\n```' };
+  const events = [{ type: 'step_start', sessionID: 'ses_abc123' }, { type: 'text', sessionID: 'ses_abc123' }];
+  // SUT
+  const ok = answerCheck(valid, events);
+  const bad = answerCheck(broken, events);
+  const forged = answerCheck(broken, [{ type: 'text', sessionID: 'ses_x; rm -rf /' }]);
+  // Assert
+  assert.deepEqual(ok, { readable: true, error: '', session: 'ses_abc123', retry: false });
+  assert.deepEqual(bad, { readable: false, error: 'the final message holds no valid JSON', session: 'ses_abc123', retry: true });
+  assert.equal(forged.session, '');
+  assert.equal(forged.retry, false);
+});
+
+// A run that ended without attempting the JSON (it gave up, or asked something) did not finish its
+// review: asking only for the answer again would turn a partial review into a usable one.
+test('answerCheck asks for the answer again only when the message attempts the JSON', () => {
+  // SUT
+  const gaveUp = answerCheck({ message: 'I could not finish the review.' }, [{ sessionID: 'ses_abc123' }]);
+  // Assert
+  assert.equal(gaveUp.readable, false);
+  assert.equal(gaveUp.retry, false);
+  // A message cut at its limit would be cut again.
+  const cut = answerCheck({ message: `\`\`\`json\n{"verdict": "request_changes", "summary": "${'x'.repeat(60000)}` }, [{ sessionID: 'ses_abc123' }]);
+  assert.equal(cut.retry, false);
+});
+
+test('guardRetry keeps an answer sent again only when it reports at least what the first did', () => {
+  // Setup
+  const review = (verdict, findings) => ({ message: `\`\`\`json\n${JSON.stringify({ verdict, summary: 's', examined: [], findings })}\n\`\`\`` });
+  const blocking = { category: 'bug', severity: 'blocking', problem: 'p' };
+  const minorOne = { category: 'bug', severity: 'minor', problem: 'q' };
+  // Two findings, one minor, with a missing comma: not parseable.
+  const first = '```json\n{"verdict": "request_changes", "findings": [{"severity": "blocking", "problem": "p"\n"fix": "f"}, {"severity": "minor", "problem": "q"}]}\n```';
+  const cleanApproval = '```json\n{"verdict": "approve", "summary": "s", "findings": []\n"examined": []}\n```';
+  // SUT and Assert
+  const left = (file, firstMessage) => guardRetry(file, firstMessage).message.includes('left out');
+  assert.equal(left(review('request_changes', [blocking, minorOne]), first), false);
+  assert.equal(left(review('request_changes', [blocking, blocking]), first), false);
+  // Fewer findings, a blocking one turned minor, or an approval: left out.
+  assert.equal(left(review('request_changes', [blocking]), first), true);
+  assert.equal(left(review('request_changes', [minorOne, minorOne]), first), true);
+  assert.equal(left(review('approve', []), first), true);
+  // An approval only after a plain approval with no finding.
+  assert.equal(left(review('approve', []), cleanApproval), false);
+  assert.equal(left(review('approve', []), '```json\n{"verdict": "maybe"\n}\n```'), true);
+  assert.equal(left(review('approve', []), '```json\n{findings: [{problem: "p"}]\n}\n```'), true);
+  assert.equal(left(review('approve', []), '```json\n{"findings": []\n}\n```'), true);
 });

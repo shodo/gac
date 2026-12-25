@@ -24,8 +24,10 @@
 #                 the factory-implementer GitHub App.
 #
 #   target        The commit to review: the branch's head after the push, read from the API. The
-#                 review passes: round 1 chooses them from the files the pull request changes; the
-#                 later rounds run the fixes pass only.
+#                 review passes: round 1 chooses them from the files the pull request changes; a
+#                 later round runs those the round before chose for it (its state, checked): the
+#                 fixes pass when the implementer fixed something, and the passes that gave no
+#                 usable result.
 #
 #   make-check,   (when the round reviews) each on its own runner, with no secret: run the check on
 #   service-test  the commit and upload its log. Their result is the job result GitHub records,
@@ -34,7 +36,9 @@
 #   review        The passes side by side (a matrix), one agent each, on fresh runners that run no
 #                 code of the branch: the reviewer's permissions (.factory/opencode/reviewer.jsonc)
 #                 let it read files and git history only. The fixes pass of a later round gets the
-#                 findings the implementer had to fix and the commit they were found on.
+#                 findings the implementer had to fix and the commit they were found on. When the
+#                 conclude job could not read a pass's answer, the job asks the agent once, in the
+#                 same session, to send it again.
 #
 #   verify        One more agent, on a fresh runner that runs no code of the branch, checks every
 #                 finding against the code and the sources of the libraries it relies on.
@@ -457,9 +461,28 @@ jobs:
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "reviewing $commit"
 
+      # A later round's passes come from the state of the round before. Its conclude job ran no
+      # code of the branch, but the implement job of this round did: the state is checked against
+      # the SHA-256 that conclude job handed over.
+      - name: Download the state of the round before
+        if: inputs.review && inputs.previous_round > 0
+        uses: actions/download-artifact@v8
+        with:
+          name: factory-state-r${{ inputs.previous_round }}
+          path: ${{ runner.temp }}/previous
+
+      - name: Check the state of the round before
+        if: inputs.review && inputs.previous_round > 0
+        run: |
+          actual="$(cat "$RUNNER_TEMP/previous/state.json" "$RUNNER_TEMP/previous/fix.json" | sha256sum | cut -d' ' -f1)"
+          if ! [[ "$PREVIOUS_STATE_SHA" =~ ^[0-9a-f]{64}$ ]] || [ "$actual" != "$PREVIOUS_STATE_SHA" ]; then
+            echo "::error::the state of round $PREVIOUS_ROUND is not the one its conclude job uploaded"; exit 1
+          fi
+
       # Round 1: spec, concurrency and tests always, a layer pass only when the pull request changes
-      # a production file of its layer (.factory/scripts/lib/review-passes.mjs). Later rounds: the
-      # fixes pass only. The file names are data from the API; the output holds only known passes.
+      # a production file of its layer (.factory/scripts/lib/review-passes.mjs). The file names are
+      # data from the API. Later rounds: the passes the round before chose (nextPasses in
+      # conclude-round.mjs). Either way the output holds only known passes.
       - name: Choose the review passes
         id: passes
         if: inputs.review
@@ -470,7 +493,7 @@ jobs:
             gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" -q '.[].filename' \
               | node .factory/scripts/review-passes.mjs
           else
-            echo 'passes=["fixes"]' | tee -a "$GITHUB_OUTPUT"
+            node .factory/scripts/review-passes.mjs --after "$RUNNER_TEMP/previous/state.json"
           fi
 
   make-check:
@@ -668,10 +691,11 @@ jobs:
             fixes) title="fixes" ;;
             *) echo "::error::unknown pass $PASS"; exit 1 ;;
           esac
-          # The fixes pass: where the findings to check are, and the commit they were found on.
+          # The fixes pass: where the findings to check are, and the commit up to which the work was
+          # reviewed (fixBase: not the last commit when the last fixes pass gave no usable result).
           fix_base=""
           if [ "$PASS" = fixes ]; then
-            fix_base="$(jq -r .commit "$RUNNER_TEMP/previous/state.json")"
+            fix_base="$(jq -r '.fixBase // .commit' "$RUNNER_TEMP/previous/state.json")"
             if ! [[ "$fix_base" =~ ^[0-9a-f]{40}$ ]]; then echo "::error::no commit in the state of round $PREVIOUS_ROUND"; exit 1; fi
           fi
           git show "$GITHUB_SHA:.factory/prompts/reviewer.md" \
@@ -684,6 +708,7 @@ jobs:
           echo "::endgroup::"
 
       - name: Run the reviewer
+        id: run
         continue-on-error: true
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
@@ -693,8 +718,43 @@ jobs:
             > "$RUNNER_TEMP/events.jsonl"
 
       - name: Collect the review
+        id: collect
         env:
           SECRET: ${{ secrets.OPENCODE_API_KEY }}
+          ANSWER_CHECK: review
+        run: node "$SCRIPTS/collect-review.mjs" "$RUNNER_TEMP/events.jsonl" "$RUNNER_TEMP/checks" "$RUNNER_TEMP/public-tokens.txt" "$RUNNER_TEMP/review"
+
+      # Once, never more: when the conclude job could not read the answer (a JSON with a missing
+      # comma, say), the same session gets one more message asking for it again. Only when the
+      # reviewer finished and its last message is an attempt at the JSON block: a run cut short (a
+      # timeout, an error) did not finish its review, and its pass runs again in full in the next
+      # round. The error is one of parseReview's fixed texts, and the session id was checked by
+      # collect-review.mjs. The new events go after the first ones, so the steps and the cost count
+      # both runs and the last message is the new answer. The first answer is kept: an answer sent
+      # again that approves where the first asked for changes is not used. If the answer still
+      # cannot be used, the pass has no usable result and the next round, if any, runs it again.
+      - name: Keep the first answer
+        if: steps.run.outcome == 'success' && steps.collect.outputs.retry == 'true'
+        run: cp -R "$RUNNER_TEMP/review" "$RUNNER_TEMP/review-first"
+
+      - name: Ask the reviewer again for its answer
+        if: steps.run.outcome == 'success' && steps.collect.outputs.retry == 'true'
+        continue-on-error: true
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          SESSION: ${{ steps.collect.outputs.session }}
+          ANSWER_ERROR: ${{ steps.collect.outputs.error }}
+        run: |
+          message="Your final message could not be read: ${ANSWER_ERROR}. Send your review again as your final message: the same verdict, summary, examined files and findings, as one complete and valid JSON block in the format the instructions give. Do not look at the code again."
+          timeout 10m opencode run --auto --format json --model "$MODEL" --session "$SESSION" "$message" \
+            >> "$RUNNER_TEMP/events.jsonl"
+
+      - name: Collect the review again
+        if: steps.run.outcome == 'success' && steps.collect.outputs.retry == 'true'
+        env:
+          SECRET: ${{ secrets.OPENCODE_API_KEY }}
+          ANSWER_CHECK: review
+          FIRST_REVIEW: ${{ runner.temp }}/review-first/review.json
         run: node "$SCRIPTS/collect-review.mjs" "$RUNNER_TEMP/events.jsonl" "$RUNNER_TEMP/checks" "$RUNNER_TEMP/public-tokens.txt" "$RUNNER_TEMP/review"
 
       - name: Upload the review

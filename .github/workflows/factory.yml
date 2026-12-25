@@ -11,10 +11,11 @@
 #   round_N  One round (factory-round.yml): the implementer, then the review. Round 1 implements
 #            the open tasks and reviews the whole change; each later round fixes the blocking
 #            findings for the implementer and the failed checks of the round before, and reviews
-#            only those fixes. A round runs only when the one before ended with work the
-#            implementer can do (implement) and the run has rounds left: a round with nothing
-#            blocking (complete), or with only findings for a person, a blocked implementer or an
-#            incomplete review (needs-human), ends the run early.
+#            those fixes, with the review passes of the round before that gave no usable result.
+#            A round runs only when the one before ended with work the implementer can do
+#            (implement) and the run has rounds left: a round with nothing blocking (complete), or
+#            with nothing for the implementer but findings for a person or a pass without a usable
+#            result, or a blocked implementer (needs-human), ends the run early.
 #
 #   finish   Posts one review with what is still open after the last round, or a comment naming
 #            the job that failed, and sets factory:complete or factory:needs-human
@@ -260,7 +261,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
+      # write only to resolve the threads of earlier reviews: with pull-requests: write alone the
+      # resolveReviewThread mutation was refused (Resource not accessible by integration). The job
+      # runs no code of the branch and its checkout keeps no credentials.
+      contents: write
       # The jobs of the run, to name the one that failed.
       actions: read
       # The review, its threads and the labels, with GITHUB_TOKEN: GitHub starts no workflow for

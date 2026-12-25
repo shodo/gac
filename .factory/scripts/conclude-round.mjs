@@ -49,36 +49,67 @@ export const NEXT = ['implement', 'complete', 'needs-human'];
 const isBlocking = (finding) => finding.severity !== 'minor';
 
 // What comes after the round:
-//   needs-human  the implementer did not report DONE (blocked, or no clear status); the round ran
-//                no review; or the review is incomplete: a pass gave no usable result, or asked for
-//                changes with findings that could not be read. The later rounds run only the fixes
-//                pass, so they would never look at what that pass missed: the run stops here even
-//                when the implementer has work. Or only findings for a person block;
 //   implement    a check failed, a task is still open, or a blocking finding is for the implementer:
-//                another round can fix it (the run decides whether one is left);
-//   complete     nothing blocks.
-// Findings for a person do not stop the implementer: another round fixes what it can.
+//                another round can fix it (the run decides whether one is left). That round also
+//                runs again the passes this one could not rely on (`incomplete`): a pass that gave
+//                no usable result, or asked for changes with findings that could not be read;
+//   needs-human  the implementer did not report DONE (blocked, or no clear status); the round ran
+//                no review; or there is nothing for the implementer, and a finding for a person
+//                blocks or a pass gave no usable result. A round exists to review new work of the
+//                implementer: without any, no round runs only to repeat a pass, and a person looks
+//                at what that pass was there to look at;
+//   complete     nothing blocks, and every pass gave a usable result.
+// Findings for a person, or a pass without a usable result, do not stop the implementer: another
+// round fixes what it can.
 export function decideNext({ implement, review, implementer, openTasks, outcome, findings }) {
   if (implement && implementer?.status !== 'DONE') return 'needs-human';
-  if (!review || !outcome || outcome.verdict === null) return 'needs-human';
-  if (outcome.missing > 0 || outcome.unexplained > 0) return 'needs-human';
+  if (!review || !outcome) return 'needs-human';
+  const incomplete = outcome.incomplete ?? [];
+  if (outcome.verdict === null && incomplete.length === 0) return 'needs-human';
   const blocking = findings.filter(isBlocking);
   if (outcome.failed.length > 0 || (openTasks ?? 0) > 0 || blocking.some((f) => !isForAPerson(f))) return 'implement';
-  if (blocking.length > 0) return 'needs-human';
+  if (incomplete.length > 0 || blocking.length > 0) return 'needs-human';
   return 'complete';
 }
 
-// The findings that stay open whatever this round's review says: those the fixes pass does not
-// look at, because the implementer was not asked to fix them (findings for a person, and minor
-// ones). From the previous round's state; none in the first round.
-export function carriedFindings(previous) {
-  if (!previous || !Array.isArray(previous.findings)) return [];
-  return previous.findings.filter((f) => isForAPerson(f) || !isBlocking(f));
+// The passes the next round runs: the fixes pass, and the passes this round could not rely on.
+// None when no round follows.
+export function nextPasses(next, incomplete) {
+  if (next !== 'implement') return [];
+  return knownPasses(['fixes', ...(incomplete ?? []).map((p) => p.pass)]);
 }
 
-// The round's state. `outcome` is concludeReview's result, or null when the round ran no review.
-export function concludeRound({ round, implement, review, commit, base, implementer, openTasks, outcome, previous }) {
-  const carried = round > 1 ? carriedFindings(previous) : [];
+// The findings of the previous round that stay open whatever this round's review says (`ran`: the
+// passes this round ran; `incomplete`: those of them it could not rely on). The fixes pass looks
+// again only at the blocking findings for the implementer, and a pass that runs again reports its
+// own findings anew: every other finding is carried. When the fixes pass gave no usable result,
+// the findings it had to check are carried too: nobody saw them fixed. None in the first round.
+export function carriedFindings(previous, ran = ['fixes'], incomplete = []) {
+  if (!previous || !Array.isArray(previous.findings)) return [];
+  const usable = (pass) => ran.includes(pass) && !incomplete.some((p) => p.pass === pass);
+  return previous.findings.filter((f) => {
+    // Only a pass that ran again with a usable result has reported its findings anew.
+    if (f.pass !== 'fixes' && usable(f.pass)) return false;
+    if (isForAPerson(f) || !isBlocking(f)) return true;
+    return !usable('fixes');
+  });
+}
+
+// The commit up to which the implementer's work has been reviewed, where the next fixes pass starts
+// its diff: the round's commit after round 1 (the whole change was reviewed) or after a usable fixes
+// pass; otherwise the one of the round before, so that work no usable pass looked at is in the next
+// diff.
+export function fixBase({ round, commit, previous, ran, incomplete }) {
+  if (round === 1) return commit;
+  if (ran.includes('fixes') && !incomplete.some((p) => p.pass === 'fixes')) return commit;
+  return previous?.fixBase ?? previous?.commit ?? commit;
+}
+
+// The round's state. `outcome` is concludeReview's result, or null when the round ran no review;
+// `ran` the passes it ran.
+export function concludeRound({ round, implement, review, commit, base, implementer, openTasks, outcome, previous, ran = ['fixes'] }) {
+  const incomplete = outcome?.incomplete ?? [];
+  const carried = round > 1 ? carriedFindings(previous, review ? ran : [], incomplete) : [];
   const found = (outcome?.findings ?? []).map((f) => ({ ...f, round }));
   const findings = [...carried, ...found];
   const next = decideNext({ implement, review, implementer, openTasks, outcome, findings });
@@ -97,6 +128,7 @@ export function concludeRound({ round, implement, review, commit, base, implemen
           forYou: blocking.filter(isForAPerson).length,
           minor: findings.length - blocking.length,
           failed: outcome.failed.map((c) => c.name),
+          incomplete: incomplete.map((p) => p.pass),
         }
         : null,
     },
@@ -118,6 +150,9 @@ export function concludeRound({ round, implement, review, commit, base, implemen
     failed: outcome?.failed ?? [],
     unexplained: outcome?.unexplained ?? 0,
     missing: outcome?.missing ?? 0,
+    incomplete,
+    nextPasses: nextPasses(next, incomplete),
+    fixBase: fixBase({ round, commit, previous, ran: review ? ran : [], incomplete }),
     verificationError: outcome?.verification?.error ?? null,
     history,
   };
@@ -205,8 +240,8 @@ function main() {
   }
 
   let outcome = null;
+  let passes = [];
   if (review) {
-    let passes = [];
     try {
       passes = knownPasses(JSON.parse(env.REVIEW_PASSES ?? '[]'));
     } catch {
@@ -222,7 +257,7 @@ function main() {
     });
   }
 
-  const state = concludeRound({ round, implement, review, commit: env.COMMIT, base: env.BASE, implementer, openTasks, outcome, previous });
+  const state = concludeRound({ round, implement, review, commit: env.COMMIT, base: env.BASE, implementer, openTasks, outcome, previous, ran: passes });
   mkdirSync(env.OUT_DIR, { recursive: true });
   writeFileSync(`${env.OUT_DIR}/state.json`, `${JSON.stringify(state, null, 2)}\n`);
   writeFileSync(`${env.OUT_DIR}/fix.json`, `${JSON.stringify(fixInput(state), null, 2)}\n`);

@@ -10,7 +10,8 @@
 //   FAILED_ROUND  the first round that failed, or empty
 //   STATE_DIR     the last round's state (state.json), when LAST_ROUND is not 0
 //   SECRET        the model API key, only to check that no text shown contains it
-//   TOKEN         the workflow's GITHUB_TOKEN: pull-requests: write, actions: read
+//   TOKEN         the workflow's GITHUB_TOKEN: pull-requests: write, contents: write (to resolve
+//                 review threads), actions: read
 //
 // What it does:
 //   - a run whose rounds all concluded: resolves the threads of the factory's earlier reviews
@@ -38,6 +39,7 @@ import {
   isForAPerson, CHECK_TITLES,
 } from './lib/review.mjs';
 import { publicTokens } from './lib/public-tokens.mjs';
+import { PASS_TITLES } from './lib/review-passes.mjs';
 
 export const LABEL_READY = 'factory:ready';
 export const LABEL_COMPLETE = 'factory:complete';
@@ -70,14 +72,18 @@ export function finalReason(state, rounds) {
   const status = state.implementer?.status;
   if (state.implement && status === 'BLOCKED') reasons.push('the implementer is blocked and asks a question (below)');
   else if (state.implement && status !== 'DONE') reasons.push('the implementer did not report `STATUS: DONE` (its report is below)');
+  const incomplete = Array.isArray(state.incomplete) ? state.incomplete.filter((p) => PASS_TITLES[p.pass]) : [];
   if (!state.review) reasons.push('the run did not review the work');
-  else if (state.verdict === null) reasons.push(`${state.missing} review pass(es) left no usable result`);
+  else if (incomplete.length > 0) {
+    const passes = incomplete.map((p) => `the ${PASS_TITLES[p.pass]} pass (${p.reason})`).join(', ');
+    reasons.push(`no usable result from ${passes}: nobody looked at what it covers`);
+  } else if (state.verdict === null) reasons.push(`${state.missing} review pass(es) left no usable result`);
   if (state.failed.length > 0) reasons.push(`${state.failed.map((c) => `\`${CHECK_TITLES[c.name]}\``).join(' and ')} failed`);
   if (forYou > 0) reasons.push(`${forYou} blocking finding(s) for you`);
   if (forImplementer > 0) reasons.push(`${forImplementer} blocking finding(s) for the implementer`);
   if (state.openTasks) reasons.push(`${state.openTasks} task(s) still open`);
-  if (state.unexplained > 0) reasons.push(`${state.unexplained} pass(es) asked for changes with findings that could not be read`);
-  const exhausted = state.next === 'implement' ? ` after the last round (${state.round} of ${rounds})` : '';
+  if (state.unexplained > 0 && incomplete.length === 0) reasons.push(`${state.unexplained} pass(es) asked for changes with findings that could not be read`);
+  const exhausted = state.next === 'implement' ?` after the last round (${state.round} of ${rounds})` : '';
   return `**Why:** ${reasons.join('; ') || 'the review asks for changes'}${exhausted}.${minorText}`;
 }
 
@@ -86,7 +92,10 @@ export function roundsLine(state, rounds) {
   const parts = state.history.map((h) => {
     const bits = [];
     if (h.implementer) bits.push(`implementer \`${h.implementer.status ?? 'no status'}\``);
-    if (h.review) bits.push(`${h.review.forImplementer} blocking for the implementer, ${h.review.forYou} for you${h.review.failed.length > 0 ? `, ${h.review.failed.length} check(s) failed` : ''}`);
+    if (h.review) {
+      const unusable = (h.review.incomplete ?? []).filter((pass) => PASS_TITLES[pass]);
+      bits.push(`${h.review.forImplementer} blocking for the implementer, ${h.review.forYou} for you${h.review.failed.length > 0 ? `, ${h.review.failed.length} check(s) failed` : ''}${unusable.length > 0 ? `, no usable result from ${unusable.map((pass) => PASS_TITLES[pass]).join(', ')}` : ''}`);
+    }
     else bits.push('no review');
     return `round ${h.round}: ${bits.join(', ')}`;
   });

@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { layerOf, decidePasses, knownPasses } from './lib/review-passes.mjs';
+import { passesAfter } from './review-passes.mjs';
 
 test('layerOf puts each production file in its layer and leaves tests and documents out', () => {
   // Setup
@@ -50,4 +51,12 @@ test('knownPasses keeps known names in order, once', () => {
   // SUT and Assert
   assert.deepEqual(knownPasses(['tests', 'evil', 'spec', 'tests']), ['spec', 'tests']);
   assert.deepEqual(knownPasses('spec'), []);
+});
+
+test('passesAfter takes the passes the round before chose, known ones only, the fixes pass at least', () => {
+  // SUT and Assert
+  assert.deepEqual(passesAfter({ nextPasses: ['fixes', 'concurrency'] }), ['concurrency', 'fixes']);
+  assert.deepEqual(passesAfter({ nextPasses: ['concurrency'] }), ['concurrency']);
+  assert.deepEqual(passesAfter({ nextPasses: ['$(evil)'] }), ['fixes']);
+  assert.deepEqual(passesAfter({}), ['fixes']);
 });
