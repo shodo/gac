@@ -189,18 +189,35 @@ func TestParseAttributeValue_InvalidRecordFieldNameIsInvalidValue(t *testing.T) 
 	}
 }
 
-// TestParseAttributeValue_DeeplyNestedSetIsRejected verifies a set element that starts with `[` is
-// rejected at once without recursing, so deeply nested arrays cannot exhaust the stack.
-func TestParseAttributeValue_DeeplyNestedSetIsRejected(t *testing.T) {
+// TestParseAttributeValue_SetElementsMustBeScalarsAreRejectedAtOnce verifies a set element that
+// starts with `[` or `{` is rejected by the set parser before recursing, so the failure names the
+// set-element rule instead of a nested malformed-JSON or duplicate-field error and deeply nested
+// arrays cannot exhaust the stack.
+func TestParseAttributeValue_SetElementsMustBeScalarsAreRejectedAtOnce(t *testing.T) {
 	// Setup
-	data := []byte(strings.Repeat("[", 100000))
+	cases := []struct {
+		name string
+		text string
+	}{
+		{"deeply nested set", strings.Repeat("[", 100000)},
+		{"nested record", `[{"a":1,"a":2}]`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Setup
+			data := []byte(tc.text)
 
-	// SUT
-	_, err := domain.ParseAttributeValue(data)
+			// SUT
+			_, err := domain.ParseAttributeValue(data)
 
-	// Assert
-	if !errors.Is(err, domain.ErrInvalidAttributeValue) {
-		t.Fatalf("ParseAttributeValue error = %v, want ErrInvalidAttributeValue", err)
+			// Assert
+			if !errors.Is(err, domain.ErrInvalidAttributeValue) {
+				t.Fatalf("ParseAttributeValue error = %v, want ErrInvalidAttributeValue", err)
+			}
+			if !strings.Contains(err.Error(), "set elements must be scalars") {
+				t.Errorf("ParseAttributeValue error = %v, want set-element rejection", err)
+			}
+		})
 	}
 }
 
