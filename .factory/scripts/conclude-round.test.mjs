@@ -38,27 +38,28 @@ test('decideNext asks for another round only for work the implementer can do', (
   assert.equal(next({ openTasks: 2 }), 'implement');
 });
 
-// What a pass without a usable result was there to look at has not been looked at: the run goes on
-// to run it again, and is never complete before it does.
-test('decideNext runs again a pass that gave no usable result, with the implementer when it has work', () => {
+// What a pass without a usable result was there to look at has not been looked at: it runs again in
+// the next round when the implementer has work; otherwise a person looks, and the run is never
+// complete.
+test('decideNext runs again a pass that gave no usable result only in a round with work for the implementer', () => {
   // Setup
   const unreadable = { pass: 'tests', reason: '1 of its findings could not be read' };
   // SUT and Assert
   assert.equal(next({ findings: [bug()], outcome: outcome([bug()], { missing: 1, incomplete: [NO_JSON] }) }), 'implement');
-  assert.equal(next({ outcome: outcome([], { missing: 1, incomplete: [NO_JSON] }) }), 'review');
-  assert.equal(next({ outcome: outcome([], { verdict: null, missing: 1, incomplete: [NO_JSON] }) }), 'review');
-  assert.equal(next({ outcome: outcome([], { unexplained: 1, verdict: 'request_changes', incomplete: [unreadable] }) }), 'review');
-  assert.equal(next({ findings: [design()], outcome: outcome([design()], { missing: 1, incomplete: [NO_JSON] }) }), 'review');
+  assert.equal(next({ outcome: outcome([], { verdict: null, missing: 1, incomplete: [NO_JSON] }), openTasks: 1 }), 'implement');
+  assert.equal(next({ outcome: outcome([], { missing: 1, incomplete: [NO_JSON] }) }), 'needs-human');
+  assert.equal(next({ outcome: outcome([], { verdict: null, missing: 1, incomplete: [NO_JSON] }) }), 'needs-human');
+  assert.equal(next({ outcome: outcome([], { unexplained: 1, verdict: 'request_changes', incomplete: [unreadable] }) }), 'needs-human');
+  assert.equal(next({ findings: [design()], outcome: outcome([design()], { missing: 1, incomplete: [NO_JSON] }) }), 'needs-human');
   // A blocked implementer still stops the run.
   assert.equal(next({ implementer: { ...DONE, status: 'BLOCKED' }, outcome: outcome([], { missing: 1, incomplete: [NO_JSON] }) }), 'needs-human');
 });
 
-test('nextPasses runs the fixes pass for the implementer and the passes to run again', () => {
+test('nextPasses runs the fixes pass and the passes to run again, only when a round follows', () => {
   // SUT and Assert
   assert.deepEqual(nextPasses('implement', []), ['fixes']);
   assert.deepEqual(nextPasses('implement', [NO_JSON]), ['concurrency', 'fixes']);
-  assert.deepEqual(nextPasses('review', [NO_JSON]), ['concurrency']);
-  assert.deepEqual(nextPasses('review', [{ pass: 'nope', reason: 'x' }]), []);
+  assert.deepEqual(nextPasses('implement', [{ pass: 'nope', reason: 'x' }]), ['fixes']);
   assert.deepEqual(nextPasses('needs-human', [NO_JSON]), []);
   assert.deepEqual(nextPasses('complete', []), []);
 });

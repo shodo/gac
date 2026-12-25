@@ -22,7 +22,7 @@
 //     job read;
 //   - OUT_DIR/fix.json: what the implementer must fix in the next round (fixInput), which the
 //     fixes pass of the next review checks;
-//   - OUT_DIR/next: implement, review, complete or needs-human (decideNext). The workflow hands it over
+//   - OUT_DIR/next: implement, complete or needs-human (decideNext). The workflow hands it over
 //     as the round's output only after uploading the state, so that a round whose upload failed
 //     has no output;
 //   - the round's summary to the job summary. Nothing is posted on the pull request: the finish
@@ -44,22 +44,23 @@ import { publicTokens } from './lib/public-tokens.mjs';
 import { tasksPath } from './lib/rules.mjs';
 import { readPassReviews } from './prepare-verification.mjs';
 
-export const NEXT = ['implement', 'review', 'complete', 'needs-human'];
+export const NEXT = ['implement', 'complete', 'needs-human'];
 
 const isBlocking = (finding) => finding.severity !== 'minor';
 
 // What comes after the round:
-//   needs-human  the implementer did not report DONE (blocked, or no clear status); the round ran
-//                no review; or only findings for a person block;
 //   implement    a check failed, a task is still open, or a blocking finding is for the implementer:
 //                another round can fix it (the run decides whether one is left). That round also
-//                runs again the passes this one could not rely on (`incomplete`);
-//   review       nothing for the implementer, but a pass gave no usable result, or asked for changes
-//                with findings that could not be read: another round runs that pass again, alone.
-//                Until a pass gives a usable result the run is not complete: nobody looked at what
-//                it was there to look at;
+//                runs again the passes this one could not rely on (`incomplete`): a pass that gave
+//                no usable result, or asked for changes with findings that could not be read;
+//   needs-human  the implementer did not report DONE (blocked, or no clear status); the round ran
+//                no review; or there is nothing for the implementer, and a finding for a person
+//                blocks or a pass gave no usable result. A round exists to review new work of the
+//                implementer: without any, no round runs only to repeat a pass, and a person looks
+//                at what that pass was there to look at;
 //   complete     nothing blocks, and every pass gave a usable result.
-// Findings for a person do not stop the implementer: another round fixes what it can.
+// Findings for a person, or a pass without a usable result, do not stop the implementer: another
+// round fixes what it can.
 export function decideNext({ implement, review, implementer, openTasks, outcome, findings }) {
   if (implement && implementer?.status !== 'DONE') return 'needs-human';
   if (!review || !outcome) return 'needs-human';
@@ -67,17 +68,15 @@ export function decideNext({ implement, review, implementer, openTasks, outcome,
   if (outcome.verdict === null && incomplete.length === 0) return 'needs-human';
   const blocking = findings.filter(isBlocking);
   if (outcome.failed.length > 0 || (openTasks ?? 0) > 0 || blocking.some((f) => !isForAPerson(f))) return 'implement';
-  if (incomplete.length > 0) return 'review';
-  if (blocking.length > 0) return 'needs-human';
+  if (incomplete.length > 0 || blocking.length > 0) return 'needs-human';
   return 'complete';
 }
 
-// The passes the next round runs: the fixes pass when the implementer has something to fix, and
-// the passes this round could not rely on. None when no round follows.
+// The passes the next round runs: the fixes pass, and the passes this round could not rely on.
+// None when no round follows.
 export function nextPasses(next, incomplete) {
-  if (next !== 'implement' && next !== 'review') return [];
-  const again = (incomplete ?? []).map((p) => p.pass);
-  return knownPasses(next === 'implement' ? ['fixes', ...again] : again);
+  if (next !== 'implement') return [];
+  return knownPasses(['fixes', ...(incomplete ?? []).map((p) => p.pass)]);
 }
 
 // The findings of the previous round that stay open whatever this round's review says (`ran`: the

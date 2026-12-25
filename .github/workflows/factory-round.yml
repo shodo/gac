@@ -46,8 +46,7 @@
 #   conclude      Fresh checkout, no code of the branch run. Parses and validates the passes and
 #                 the verification, adds the findings the round did not look at again (for a
 #                 person, or minor), and decides what comes next (conclude-round.mjs): another round
-#                 (implement), a round that only runs again a pass without a usable result
-#                 (review), complete or needs-human. Uploads the round's state, which the next
+#                 (implement), complete or needs-human. Uploads the round's state, which the next
 #                 round and factory.yml's finish job read. Posts nothing.
 #
 # Artifacts are found by name, and jobs that ran the branch's code run before the ones that upload
@@ -107,7 +106,7 @@ on:
         type: boolean
     outputs:
       next:
-        description: What comes after the round (implement, review, complete, needs-human); empty when it did not conclude
+        description: What comes after the round (implement, complete, needs-human); empty when it did not conclude
         value: ${{ jobs.conclude.outputs.next }}
       state_sha:
         description: The SHA-256 of the round's state (state.json then fix.json), which its readers check
@@ -992,7 +991,7 @@ jobs:
         run: |
           next="$(cat "$RUNNER_TEMP/state/next")"
           case "$next" in
-            implement|review|complete|needs-human) ;;
+            implement|complete|needs-human) ;;
             *) echo "::error::unexpected outcome of the round"; exit 1 ;;
           esac
           sha="$(cat "$RUNNER_TEMP/state/state.json" "$RUNNER_TEMP/state/fix.json" | sha256sum | cut -d' ' -f1)"

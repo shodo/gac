@@ -83,7 +83,7 @@ export function finalReason(state, rounds) {
   if (forImplementer > 0) reasons.push(`${forImplementer} blocking finding(s) for the implementer`);
   if (state.openTasks) reasons.push(`${state.openTasks} task(s) still open`);
   if (state.unexplained > 0 && incomplete.length === 0) reasons.push(`${state.unexplained} pass(es) asked for changes with findings that could not be read`);
-  const exhausted = state.next === 'implement' || state.next === 'review' ?` after the last round (${state.round} of ${rounds})` : '';
+  const exhausted = state.next === 'implement' ?` after the last round (${state.round} of ${rounds})` : '';
   return `**Why:** ${reasons.join('; ') || 'the review asks for changes'}${exhausted}.${minorText}`;
 }
 

@@ -11,12 +11,11 @@
 #   round_N  One round (factory-round.yml): the implementer, then the review. Round 1 implements
 #            the open tasks and reviews the whole change; each later round fixes the blocking
 #            findings for the implementer and the failed checks of the round before, and reviews
-#            those fixes. A review pass that gave no usable result runs again in the next round,
-#            on the new commit. A round runs only when the one before ended with work the
-#            implementer can do (implement) or with a pass to run again and nothing for the
-#            implementer (review: that round runs no implementer), and the run has rounds left: a
-#            round with nothing blocking (complete), or with only findings for a person or a
-#            blocked implementer (needs-human), ends the run early.
+#            those fixes, with the review passes of the round before that gave no usable result.
+#            A round runs only when the one before ended with work the implementer can do
+#            (implement) and the run has rounds left: a round with nothing blocking (complete), or
+#            with nothing for the implementer but findings for a person or a pass without a usable
+#            result, or a blocked implementer (needs-human), ends the run early.
 #
 #   finish   Posts one review with what is still open after the last round, or a comment naming
 #            the job that failed, and sets factory:complete or factory:needs-human
@@ -178,7 +177,7 @@ jobs:
   round_2:
     name: round 2
     needs: [setup, round_1]
-    if: (needs.round_1.outputs.next == 'implement' || needs.round_1.outputs.next == 'review') && fromJSON(needs.setup.outputs.rounds) >= 2
+    if: needs.round_1.outputs.next == 'implement' && fromJSON(needs.setup.outputs.rounds) >= 2
     uses: ./.github/workflows/factory-round.yml
     permissions:
       contents: read
@@ -192,13 +191,13 @@ jobs:
       branch: ${{ needs.setup.outputs.branch }}
       pr: ${{ fromJSON(needs.setup.outputs.pr) }}
       model: ${{ needs.setup.outputs.model }}
-      implement: ${{ needs.round_1.outputs.next == 'implement' }}
+      implement: true
       review: true
 
   round_3:
     name: round 3
     needs: [setup, round_2]
-    if: (needs.round_2.outputs.next == 'implement' || needs.round_2.outputs.next == 'review') && fromJSON(needs.setup.outputs.rounds) >= 3
+    if: needs.round_2.outputs.next == 'implement' && fromJSON(needs.setup.outputs.rounds) >= 3
     uses: ./.github/workflows/factory-round.yml
     permissions:
       contents: read
@@ -212,13 +211,13 @@ jobs:
       branch: ${{ needs.setup.outputs.branch }}
       pr: ${{ fromJSON(needs.setup.outputs.pr) }}
       model: ${{ needs.setup.outputs.model }}
-      implement: ${{ needs.round_2.outputs.next == 'implement' }}
+      implement: true
       review: true
 
   round_4:
     name: round 4
     needs: [setup, round_3]
-    if: (needs.round_3.outputs.next == 'implement' || needs.round_3.outputs.next == 'review') && fromJSON(needs.setup.outputs.rounds) >= 4
+    if: needs.round_3.outputs.next == 'implement' && fromJSON(needs.setup.outputs.rounds) >= 4
     uses: ./.github/workflows/factory-round.yml
     permissions:
       contents: read
@@ -232,13 +231,13 @@ jobs:
       branch: ${{ needs.setup.outputs.branch }}
       pr: ${{ fromJSON(needs.setup.outputs.pr) }}
       model: ${{ needs.setup.outputs.model }}
-      implement: ${{ needs.round_3.outputs.next == 'implement' }}
+      implement: true
       review: true
 
   round_5:
     name: round 5
     needs: [setup, round_4]
-    if: (needs.round_4.outputs.next == 'implement' || needs.round_4.outputs.next == 'review') && fromJSON(needs.setup.outputs.rounds) >= 5
+    if: needs.round_4.outputs.next == 'implement' && fromJSON(needs.setup.outputs.rounds) >= 5
     uses: ./.github/workflows/factory-round.yml
     permissions:
       contents: read
@@ -252,7 +251,7 @@ jobs:
       branch: ${{ needs.setup.outputs.branch }}
       pr: ${{ fromJSON(needs.setup.outputs.pr) }}
       model: ${{ needs.setup.outputs.model }}
-      implement: ${{ needs.round_4.outputs.next == 'implement' }}
+      implement: true
       review: true
 
   # Always, once the change is known: also when a round failed or the run was cancelled.
@@ -299,7 +298,7 @@ jobs:
           last=0 failed="" sha=""
           for n in 1 2 3 4 5; do
             result_var="R${n}_RESULT" next_var="R${n}_NEXT" sha_var="R${n}_SHA"
-            case "${!next_var}" in implement|review|complete|needs-human) last=$n sha="${!sha_var}" ;; esac
+            case "${!next_var}" in implement|complete|needs-human) last=$n sha="${!sha_var}" ;; esac
             if [ -z "$failed" ] && { [ "${!result_var}" = failure ] || [ "${!result_var}" = cancelled ]; }; then failed=$n; fi
           done
           echo "last=$last" >> "$GITHUB_OUTPUT"
