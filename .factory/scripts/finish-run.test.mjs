@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  decideOutcome, finalReason, costLine, renderFinal, renderRunDetails, commentLinks, firstFailure, renderFailure, factoryThreads, factoryPosts,
+  decideOutcome, finalReason, costLine, renderFinal, followLine, renderRunDetails, commentLinks, firstFailure, renderFailure, factoryThreads, factoryPosts,
 } from './finish-run.mjs';
 import { safeText } from './lib/review.mjs';
 
@@ -26,7 +26,7 @@ const state = (extra = {}) => ({
 });
 const render = (s, extra = {}) => renderFinal({
   state: s, outcome: decideOutcome({ state: s }), safe: safeText('', new Set()), commentable: new Map(),
-  unchangedSince: () => false, change: 'add-x', model: 'm', runUrl: 'https://github.com/o/r/actions/runs/9',
+  lineNow: () => null, change: 'add-x', model: 'm', runUrl: 'https://github.com/o/r/actions/runs/9',
   blobUrl: `https://github.com/o/r/blob/${C2}`, ...extra,
 });
 // The rounds are the agents' business: nothing a person reads names them.
@@ -66,8 +66,8 @@ test('renderFinal comments on the code and sums up the findings in a table with 
   const commentable = new Map([['openspec/design.md', new Set([4])], ['internal/a.go', new Set([2])]]);
   const links = new Map([[1, 'https://github.com/o/r/pull/1#discussion_r1'], [2, 'https://github.com/o/r/pull/1#discussion_r2']]);
   // SUT
-  const before = render(s, { commentable, unchangedSince: () => true });
-  const after = render(s, { commentable, unchangedSince: () => true, links });
+  const before = render(s, { commentable, lineNow: (c, p, line) => line });
+  const after = render(s, { commentable, lineNow: (c, p, line) => line, links });
   // Assert
   assert.deepEqual(before.comments.map((c) => [c.path, c.line]), [['openspec/design.md', 4], ['internal/a.go', 2]]);
   assert.match(before.comments[1].body, /^#2 · \*\*blocking\*\* · for the implementer · \*\*bug\*\*\n\n```text\nProblem: p/);
@@ -89,7 +89,7 @@ test('renderFinal puts in the body the findings it cannot put on their line', ()
   // Assert
   assert.equal(comments.length, 0);
   assert.match(body, /\*\*Findings without a comment on the code\*\*/);
-  assert.match(body, /Near line 9: the file changed after this was found\./);
+  assert.match(body, /Near line 9: the line changed after this was found\./);
   assert.match(body, /Problem: not in diff/);
   noRounds(body);
 });
@@ -214,4 +214,44 @@ test('renderFinal links only files of the diff, redacted text stays unlinked', (
   assert.match(body, /\[`a\(b\)\.go:2`\]\(https:\/\/github\.com\/o\/r\/blob\/b{40}\/internal\/a%28b%29\.go#L2\)/);
   assert.match(body, /\| `internal\/not-in-diff\.go:3` \|/);
   assert.ok(!body.includes(key));
+});
+
+// git diff -U0 of one file between the commit a finding was found on and the reviewed one.
+test('followLine moves a line past the changes above it and drops a line that changed', () => {
+  // Setup: lines 3-4 replaced by one line, 2 lines added after line 10, line 20 changed.
+  const diff = [
+    'diff --git a/tasks.md b/tasks.md', '--- a/tasks.md', '+++ b/tasks.md',
+    '@@ -3,2 +3 @@', '-a', '-b', '+c',
+    '@@ -10,0 +10,2 @@', '+d', '+e',
+    '@@ -20 +21 @@', '-f', '+g',
+  ].join('\n');
+  // SUT and Assert
+  assert.equal(followLine('', 7), 7);
+  assert.equal(followLine(diff, 2), 2);
+  assert.equal(followLine(diff, 3), null);
+  assert.equal(followLine(diff, 4), null);
+  assert.equal(followLine(diff, 5), 4);
+  assert.equal(followLine(diff, 10), 9);
+  assert.equal(followLine(diff, 11), 12);
+  assert.equal(followLine(diff, 20), null);
+  assert.equal(followLine(diff, 30), 31);
+  assert.equal(followLine('--- a/x.go\n+++ /dev/null\n@@ -1,3 +0,0 @@', 2), null);
+});
+
+// On #57 the implementer ticked a task at the end of tasks.md, and three findings on lines above,
+// which nobody had touched, lost their comments on the code.
+test('renderFinal comments on the line a finding followed, and keeps in the body a line that changed', () => {
+  // Setup: found on the first commit, reviewed on the second.
+  const s = state({ findings: [
+    design({ path: 'tasks.md', line: 15, round: 1, title: 'task 1.2 is stale' }),
+    design({ path: 'tasks.md', line: 31, round: 1, title: 'task 2.1 is stale' }),
+  ] });
+  const commentable = new Map([['tasks.md', new Set([17, 31])]]);
+  const lineNow = (commit, path, line) => (commit === C1 && path === 'tasks.md' ? { 15: 17, 31: null }[line] : undefined);
+  // SUT
+  const { body, comments } = render(s, { commentable, lineNow });
+  // Assert
+  assert.deepEqual(comments.map((c) => [c.path, c.line]), [['tasks.md', 17]]);
+  assert.match(body, /Near line 31: the line changed after this was found\./);
+  assert.match(body, /\[`tasks\.md:17`\]/);
 });
