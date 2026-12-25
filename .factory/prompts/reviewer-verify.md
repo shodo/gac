@@ -39,7 +39,10 @@ For each finding:
      with severity `minor` when it is a matter of judgement;
    - **duplicate**: it reports the same problem as a finding with a smaller id (the same test, the
      same lines, the same cause, even at another line or from another pass). Give `duplicate_of`,
-     that finding's id. Judge the other finding on its own.
+     that finding's id. Judge the other finding on its own. A duplicate shares its outcome: if you
+     reject that finding, this one is rejected too, for the same reason. When this finding holds
+     a point the other does not (another cause, another fix), it is not a duplicate: judge it
+     apart.
 5. Give a **severity**:
    - **blocking**: a defect: wrong behaviour, lost or corrupted data, a test that proves nothing,
      a missing test of a scenario, a broken rule of `AGENTS.md`, a defect of the specs;
