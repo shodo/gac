@@ -12,11 +12,11 @@ the what-and-why comment and `// Setup`, `// SUT`, `// Assert` sections. Commit 
   accepted", "Invalid names are rejected" (one subtest per case) and "Names differing only in case
   are distinct"; `make check` passes
 - [x] 1.2 Add `internal/authz/domain/attribute_value.go` with `AttributeKind`, `AttributeValue`, its
-  constructors, accessors, `Equal`, `ErrInvalidAttributeValue`, and the canonical `MarshalJSON` used
-  by the size check (design D2, D3); verify with unit tests for every scenario of "Scalar attribute
-  values", "Set attribute values", "Record attribute values" and "Attribute value size", for
-  "Canonical form" built from constructors, and that `Elements()` and `Fields()` return copies;
-  `make check` passes
+  constructors, accessors, `Equal` and `ErrInvalidAttributeValue` (design D2), and the canonical
+  `MarshalJSON` in `internal/authz/domain/attribute_json.go` (design D3); verify with unit tests for
+  every scenario of "Scalar attribute values", "Set attribute values" and "Record attribute
+  values", for "Canonical form" built from constructors, and that `Elements()` and `Fields()`
+  return copies; `make check` passes
 - [x] 1.3 Add `ParseAttributeValue` in `internal/authz/domain/attribute_json.go` (design D3); verify
   with unit tests for "Kinds are inferred from the JSON", "A quoted number stays a string", "Null and
   non-integer numbers are rejected", "Duplicate field name is rejected", "Malformed JSON is
@@ -28,14 +28,13 @@ the what-and-why comment and `// Setup`, `// SUT`, `// Assert` sections. Commit 
 
 - [x] 2.1 Add `internal/authz/domain/resource_attributes.go` with `ResourceAttributes`,
   `NewResourceAttributes`, `URN`, `Names`, `Value`, `Apply`, `AttributeChange`, `SetAttribute`,
-  `RemoveAttribute`, `AttributeChanges`, `NewAttributeChanges` and `ErrTooManyAttributes` (design
-  D4); verify with unit tests for "Several attributes change at once", "Removing an attribute", "Too
-  many attributes are rejected and nothing changes", "Setting and removing in one set of changes
-  counts the result", "Name changed twice is rejected" (set and remove; set twice), removing an absent
-  name accepted, a zero URN, a zero value and more than 100 values rejected by
-  `NewResourceAttributes`, a zero value rejected by `Apply`, `Names()` sorted, and the domain rows of
-  "Errors are not mixed" (each error matches its own sentinel and none of the other four); `make
-  check` passes
+  `RemoveAttribute`, `AttributeChanges` and `NewAttributeChanges` (design D4); verify with unit
+  tests for "Several attributes change at once", "Removing an attribute", "Changing many attributes
+  at once", "Name changed twice is rejected" (set and remove; set twice), removing an absent name
+  accepted, a zero URN and a zero value rejected by `NewResourceAttributes`, a zero value after a
+  valid change rejected by `Apply` leaving the aggregate unchanged, `Names()` sorted, and the
+  domain rows of "Errors are not mixed" (each error matches its own sentinel and none of the
+  others); `make check` passes
 - [x] 2.2 Add the `ResourceAttributesRepository` port in
   `internal/authz/domain/resource_attributes_repository.go` (design D5); `make check` passes
 
@@ -55,10 +54,10 @@ the what-and-why comment and `// Setup`, `// SUT`, `// Assert` sections. Commit 
   attributes", "Attributes of an unknown resource are not found", "Changing the attributes of an
   unknown resource is not found", a set-then-get round trip of every kind, an error returned by
   `change` writing nothing and reaching the caller unchanged (`errors.Is`), "Concurrent changes to
-  different attributes both survive", "Concurrent changes cannot exceed the limit" (design D8:
-  a barrier inside `change`), "Re-added resource has no attributes", a stored row whose kind does
-  not match its value or whose value breaks a domain limit read as "other failure", and "Database
-  failure is not reported as a domain error" (closed pool); `go vet -tags servicetest
+  different attributes both survive" (design D8: the `pg_locks` barrier inside `change`),
+  "Re-added resource has no attributes", a stored row whose kind does not match its value or whose
+  value breaks a value rule (a set of mixed kinds) read as "other failure", and "Database failure
+  is not reported as a domain error" (closed pool); `go vet -tags servicetest
   ./service-tests/... ./internal/authz/infra/...` passes; `make check` passes
 
 ## 4. Final verification
