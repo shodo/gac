@@ -6,6 +6,8 @@ const (
 	invalidResourceURNMessage    = "invalid resource URN"
 	resourceNotFoundMessage      = "resource not found"
 	resourceAlreadyExistsMessage = "resource already exists"
+	invalidAttributeNameMessage  = "invalid attribute name"
+	invalidAttributeValueMessage = "invalid attribute value"
 )
 
 // ErrorKind says what kind of failure an Error is, so that each caller can map it to its own

@@ -8,12 +8,12 @@ this change writes no domain, persistence or migration code. Tests are black-box
 
 ## 1. Use cases
 
-- [ ] 1.1 Add the messages `invalid attribute name` and `invalid attribute value` to
+- [x] 1.1 Add the messages `invalid attribute name` and `invalid attribute value` to
   `internal/authz/app/errors.go`, and `internal/authz/app/get_resource_attributes.go`
   with `GetResourceAttributesQuery`, `GetResourceAttributes`, `NewGetResourceAttributes` and
   `Execute` (design D1); verify with unit tests in `get_resource_attributes_test.go` using a fake
   `domain.ResourceAttributesRepository`, as listed in design D5; `make check` passes
-- [ ] 1.2 Add `internal/authz/app/update_resource_attributes.go` with `AttributeChangeInput`,
+- [x] 1.2 Add `internal/authz/app/update_resource_attributes.go` with `AttributeChangeInput`,
   `UpdateResourceAttributesCommand`, `UpdateResourceAttributes`, `NewUpdateResourceAttributes` and
   `Execute` (design D1); verify with unit tests in `update_resource_attributes_test.go` as listed in
   design D5, including that no `*app.Error` message contains the received name or value and that the
