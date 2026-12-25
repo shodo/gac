@@ -129,10 +129,18 @@ func TestRecordValueIsReplacedAsAWhole(t *testing.T) {
 	if initialStatus != http.StatusOK {
 		t.Fatalf("initial PATCH status = %d, want 200 (body %s)", initialStatus, initialBody)
 	}
+	initialGetStatus, initialGetBody := gac.get(t, "/api/v1/resources/acme/document/42/attributes")
+	if initialGetStatus != http.StatusOK {
+		t.Fatalf("initial GET status = %d, want 200", initialGetStatus)
+	}
+	if want := `{"geo":{"city":"Rome","country":"IT"}}`; initialGetBody != want {
+		t.Fatalf("initial GET body = %s, want %s", initialGetBody, want)
+	}
 
 	// SUT
 	status, header, body := gac.send(t, http.MethodPatch,
 		"/api/v1/resources/acme/document/42/attributes", `{"geo":{"country":"FR"}}`)
+	getStatus, getBody := gac.get(t, "/api/v1/resources/acme/document/42/attributes")
 
 	// Assert
 	if status != http.StatusOK {
@@ -141,8 +149,15 @@ func TestRecordValueIsReplacedAsAWhole(t *testing.T) {
 	if ct := header.Get("Content-Type"); ct != "application/json" {
 		t.Errorf("Content-Type = %q, want application/json", ct)
 	}
-	if want := `{"geo":{"country":"FR"}}`; body != want {
+	want := `{"geo":{"country":"FR"}}`
+	if body != want {
 		t.Errorf("body = %s, want %s", body, want)
+	}
+	if getStatus != http.StatusOK {
+		t.Errorf("GET status = %d, want 200", getStatus)
+	}
+	if getBody != want {
+		t.Errorf("GET body = %s, want %s", getBody, want)
 	}
 }
 
