@@ -37,3 +37,19 @@ test('readPassReviews reads each pass directory and skips unreadable files', (t)
   // Assert
   assert.deepEqual(Object.keys(reviews), ['code']);
 });
+
+// download-artifact extracts a lone artifact matched by a pattern without its directory: the
+// fixes pass of a later round, alone, lands there.
+test('readPassReviews finds the review of a lone pass extracted without its directory', (t) => {
+  // Setup
+  const dir = mkdtempSync(join(tmpdir(), 'prepare-verification-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'review.json'), '{"message":"lone"}');
+  // SUT
+  const lone = readPassReviews(dir, ['fixes'], 'reviewer-r2-');
+  const several = readPassReviews(dir, ['concurrency', 'fixes'], 'reviewer-r2-');
+  // Assert
+  assert.deepEqual(lone, { fixes: { message: 'lone' } });
+  // With several passes each artifact has its directory: a file outside them belongs to none.
+  assert.deepEqual(several, {});
+});
