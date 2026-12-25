@@ -252,21 +252,32 @@ export function parseVerdicts(message, count) {
 
 // The findings after verification: { kept, rejected, duplicates }. A rejected finding leaves the
 // list with the reason and evidence; a duplicate leaves it, and the finding it repeats records its
-// pass (alsoBy), when that finding is still in the list (otherwise the duplicate mark is ignored);
-// a reframed one takes the new problem, fix and severity; a confirmed one may get a severity.
+// pass (alsoBy), when that finding is still in the list. A duplicate of a rejected finding is
+// rejected with it, for the same reason: the same problem, reported by another pass, must not come
+// back unverified. A duplicate of a finding that is neither (an unknown id) stays, as it was; a
+// reframed one takes the new problem, fix and severity; a confirmed one may get a severity.
 export function applyVerdicts(findings, verdicts) {
   const kept = [];
   const rejected = [];
   let duplicates = 0;
   const keptById = new Map();
+  const rejectedById = new Map();
   findings.forEach((finding, index) => {
     const id = index + 1;
     const v = verdicts?.get(id);
     if (!v) { const same = { ...finding, alsoBy: [] }; kept.push(same); keptById.set(id, same); return; }
-    if (v.outcome === 'rejected') { rejected.push({ ...finding, reason: v.reason, evidence: v.evidence }); return; }
+    if (v.outcome === 'rejected') {
+      rejected.push({ ...finding, reason: v.reason, evidence: v.evidence });
+      rejectedById.set(id, v);
+      return;
+    }
     if (v.outcome === 'duplicate') {
       const original = keptById.get(v.duplicateOf);
-      if (original) {
+      const refused = rejectedById.get(v.duplicateOf);
+      if (refused) {
+        rejected.push({ ...finding, reason: refused.reason, evidence: refused.evidence });
+        rejectedById.set(id, refused);
+      } else if (original) {
         if (finding.pass && finding.pass !== original.pass && !original.alsoBy.includes(finding.pass)) original.alsoBy.push(finding.pass);
         duplicates += 1;
       } else {

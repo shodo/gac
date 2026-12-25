@@ -21,5 +21,7 @@ sound? Categories: **spec**, **design**, **test-missing**, **scope**.
 4. Specs against code and tests: for each requirement and scenario, find the code that implements
    it and the test that covers it. Report a requirement implemented differently as **spec**, a
    scenario with no test as **test-missing**.
-5. `tasks.md`: report an unticked task, and code that no task asks for, as **scope**.
+5. `tasks.md`: report an unticked task, and code that no task asks for, as **scope**. Report as
+   **design** a task, ticked or not, whose text names something the specs or the design no longer
+   have (an error, a requirement, a limit): the change is archived with its tasks as they are.
 6. Only then write your findings.

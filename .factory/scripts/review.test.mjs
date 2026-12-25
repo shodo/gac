@@ -412,6 +412,26 @@ test('applyVerdicts drops rejected findings, rewrites reframed ones and sets sev
   ]);
 });
 
+// On #57 a pass's finding was rejected with evidence, and the same problem from another pass,
+// marked as its duplicate, went to the implementer unverified.
+test('applyVerdicts rejects the duplicate of a rejected finding, for the same reason', () => {
+  // Setup
+  const findings = [finding({ problem: 'design relies on pgx', pass: 'spec' }), finding({ problem: 'rollback uses ctx', pass: 'concurrency', severity: 'minor' })];
+  const verdicts = new Map([
+    [1, { outcome: 'rejected', severity: 'minor', reason: 'pgx documents it', evidence: 'pgx/tx.go:256' }],
+    [2, { outcome: 'duplicate', duplicateOf: 1, reason: 'same rollback' }],
+  ]);
+  // SUT
+  const { kept, rejected, duplicates } = applyVerdicts(findings, verdicts);
+  // Assert
+  assert.deepEqual(kept, []);
+  assert.deepEqual(rejected.map((f) => [f.problem, f.reason, f.evidence]), [
+    ['design relies on pgx', 'pgx documents it', 'pgx/tx.go:256'],
+    ['rollback uses ctx', 'pgx documents it', 'pgx/tx.go:256'],
+  ]);
+  assert.equal(duplicates, 0);
+});
+
 // Only blocking findings ask for changes: minor ones are reported with an approval.
 test('decideVerdict approves when only minor findings are left', () => {
   // Setup
@@ -513,21 +533,6 @@ test('applyVerdicts merges a duplicate into the finding it repeats, with its pas
   assert.equal(duplicates, 1);
   assert.deepEqual(kept.map((f) => [f.problem, f.alsoBy]), [['a', ['tests']]]);
   assert.match(renderFinding(kept[0], (t) => t, false), /concurrency and data integrity, tests passes/);
-});
-
-test('applyVerdicts keeps a duplicate whose original was rejected', () => {
-  // Setup
-  const findings = [finding({ problem: 'a', severity: 'blocking', pass: 'code' }), finding({ problem: 'b', severity: 'blocking', pass: 'tests' })];
-  const verdicts = new Map([
-    [1, { outcome: 'rejected', reason: 'false', evidence: 'x.go:1' }],
-    [2, { outcome: 'duplicate', duplicateOf: 1, severity: null, reason: 'same' }],
-  ]);
-  // SUT
-  const { kept, rejected, duplicates } = applyVerdicts(findings, verdicts);
-  // Assert
-  assert.equal(duplicates, 0);
-  assert.deepEqual(kept.map((f) => f.problem), ['b']);
-  assert.deepEqual(rejected.map((f) => f.problem), ['a']);
 });
 
 // The reader must see at once what blocks and who acts.

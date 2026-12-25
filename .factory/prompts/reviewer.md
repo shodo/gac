@@ -42,7 +42,10 @@ Every finding has one of these categories (your pass says which ones it uses):
 - **design**: a defect in the specs or the design themselves. Point `path` and
   `line` at the requirement or decision in `openspec/changes/${CHANGE}/`, say what goes wrong
   and with which input or sequence of events, and in `fix` what the specs or the design should
-  say instead. The implementer may not change them: a person reads these findings.
+  say instead. The implementer may not change them: a person reads these findings. A finding
+  whose fix needs the specs or the design to change is a **design** finding, whatever pass you
+  are: the code that follows them is not the defect. For example, code that does what a decision
+  of `design.md` says, and that you would fix by changing that decision.
 - **test-missing**: a scenario with no test that covers it.
 - **test-unclear**: a test that does not separate preparation, the call to the code under test and
   the assertions with the comments `// Setup`, `// SUT` and `// Assert`, or that has no short
