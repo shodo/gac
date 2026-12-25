@@ -124,7 +124,7 @@ D2). The rollback context of design D7 is already implemented; only its timeout 
 - [x] 6.2 Adapter tests (design D8): in `resource_attributes_repository_db_test.go` add a record
   nested 32 levels deep to the set-then-get round trip; `go vet -tags servicetest
   ./service-tests/... ./internal/authz/infra/...` passes; `make check` passes
-- [ ] 6.3 Adapter (design D7): set `rollbackTimeout` to `1 * time.Second` in
+- [x] 6.3 Adapter (design D7): set `rollbackTimeout` to `1 * time.Second` in
   `internal/authz/infra/postgres/resource_attributes_repository.go`; `make check` passes
 - [x] 6.4 Run `make check`, `make service-test`, then `git fetch` and `make check-branch-name`; all
   pass. Check that every scenario in `specs/resource-attributes/spec.md` has a test named after it
