@@ -61,6 +61,42 @@ this change writes no domain, persistence or migration code. Tests are black-box
   then `git fetch` and `make check-branch-name`; all pass. Check that every scenario added or modified in `specs/resource-api/spec.md` has a test named
   after it, and that `go.mod` gained no dependency
 
+## 5. Nesting limit (review finding 3)
+
+- [ ] 5.1 In `internal/authz/http/resource_attributes_handler_test.go`, replace the tests that pin
+  9999 and 10000 levels with one for a 100-level record reaching the updater as raw text (design
+  D3, D5); `make check` passes
+- [ ] 5.2 Add the service tests "Records are accepted up to the maximum nesting of 32 levels" and
+  "Body nested too deep is rejected" to `service-tests/attributes_test.go` (design D5); `go vet
+  -tags servicetest ./service-tests/...` passes
+- [ ] 5.3 Remove the 10000-level limit from `README.md` and describe both answers for a record
+  nested more than 32 levels deep; `make check` passes
+
+## 6. Whole-value replacement (review finding 1)
+
+- [ ] 6.1 Add the service test "Record value is replaced as a whole" to
+  `service-tests/attributes_test.go` (design D5); `go vet -tags servicetest ./service-tests/...`
+  passes
+- [ ] 6.2 In `internal/authz/http`, rename `decodeMergePatch` and reword `errMalformedPatchBody` and
+  the test comments so that they no longer call the body a merge patch (design D3), with no change
+  of behaviour; `make check` passes
+- [ ] 6.3 In `README.md`, describe the body as a JSON object of attribute changes whose values are
+  replaced as a whole, records included, say that it is not JSON Merge Patch (RFC 7396), and stop
+  presenting `application/merge-patch+json` as supported; `make check` passes
+
+## 7. Patch body limit (review finding 2)
+
+- [ ] 7.1 Set `maxPatchBodyBytes` to 65536 in
+  `internal/authz/http/resource_attributes_handler.go` (design D3) and update the tests "Oversized
+  patch body is rejected" and "Patch body at the limit is accepted"; `make check` passes
+- [ ] 7.2 In `README.md`, replace the 1048576-byte (1 MiB) limit with 65536 bytes (64 KiB) and say
+  that each service patches only the attributes it owns; `make check` passes
+
+## 8. Verification after the review
+
+- [ ] 8.1 Run the checks of task 4.1 again; all pass, and every scenario added or modified in
+  `specs/resource-api/spec.md` has a test named after it
+
 ## Workflow follow-up
 
 - Once the pull request is approved, run `openspec archive add-resource-attributes-api` on the

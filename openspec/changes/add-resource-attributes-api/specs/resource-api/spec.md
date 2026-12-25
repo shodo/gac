@@ -87,6 +87,26 @@ the attributes representation after the change. The request's `Content-Type` SHA
 - **AND** `GET /api/v1/resources/acme/document/42/attributes` answers `courses` with those 1000
   strings
 
+#### Scenario: Records are accepted up to the maximum nesting of 32 levels
+- **GIVEN** the resource `urn:gac:acme:document:42` is stored
+- **WHEN** a client sends `PATCH /api/v1/resources/acme/document/42/attributes` with a member whose
+  value is a record nested 32 levels deep, the maximum for an attribute value
+- **THEN** gac answers `200`
+- **AND** `GET /api/v1/resources/acme/document/42/attributes` answers that same record
+- **AND** the same `PATCH` with a record nested 33 levels deep answers `400` with the body
+  `{"error":"invalid attribute value"}`
+
+### Requirement: Attribute values are replaced as a whole
+When a `PATCH /api/v1/resources/{tenant}/{type}/{id}/attributes` sets an attribute that already has
+a value, the new value SHALL replace the previous one as a whole: a record SHALL NOT be merged field
+by field with the stored one.
+
+#### Scenario: Record value is replaced as a whole
+- **GIVEN** the resource `urn:gac:acme:document:42` has `geo` `{"city":"Rome","country":"IT"}`
+- **WHEN** a client sends `PATCH /api/v1/resources/acme/document/42/attributes` with the body
+  `{"geo":{"country":"FR"}}`
+- **THEN** gac answers `200` with the body `{"geo":{"country":"FR"}}`
+
 ### Requirement: Rejected attribute changes change nothing
 gac SHALL answer `PATCH /api/v1/resources/{tenant}/{type}/{id}/attributes` with status `400` and
 the JSON body `{"error":"invalid attribute name"}` when a member name is not a valid attribute name
@@ -108,20 +128,14 @@ value. No attribute SHALL change, and the body SHALL NOT echo the rejected name 
 
 #### Scenario: Invalid attribute value is rejected
 - **WHEN** a client sends `PATCH /api/v1/resources/acme/document/42/attributes` with a member whose
-  value is `9007199254740992`, `["a",1]`, `["a","a"]`, `{"geo":{"a":1,"a":2}}` or a record nested
-  33 levels deep
-- **THEN** gac answers `400` with the body `{"error":"invalid attribute value"}`
-
-#### Scenario: Deeply nested record value is an invalid value
-- **WHEN** a client sends `PATCH /api/v1/resources/acme/document/42/attributes` with a body whose
-  only member's value is a record nested 9999 levels deep, so that the body nests 10000 levels
+  value is `9007199254740992`, `["a",1]`, `["a","a"]` or `{"geo":{"a":1,"a":2}}`
 - **THEN** gac answers `400` with the body `{"error":"invalid attribute value"}`
 
 ### Requirement: Changing attributes with a malformed body
 gac SHALL answer `PATCH /api/v1/resources/{tenant}/{type}/{id}/attributes` with status `400` and the
 JSON body `{"error":"invalid request body"}` when the body is empty, is not valid JSON, is not a
-single JSON object, or nests objects and arrays more than 10000 levels deep, the patch object
-included. Nothing SHALL change.
+single JSON object, or is nested too deep for gac to read as JSON. gac SHALL NOT refuse for its
+nesting a body whose members are all valid attribute values or `null`. Nothing SHALL change.
 
 #### Scenario: Malformed patch body is rejected
 - **WHEN** a client sends `PATCH /api/v1/resources/acme/document/42/attributes` with an empty body,
@@ -131,25 +145,26 @@ included. Nothing SHALL change.
 
 #### Scenario: Body nested too deep is rejected
 - **WHEN** a client sends `PATCH /api/v1/resources/acme/document/42/attributes` with a body whose
-  only member's value is a record nested 10000 levels deep, so that the body nests 10001 levels
+  only member's value is a record nested 10000 levels deep, in at most 65536 bytes
 - **THEN** gac answers `400` with `Content-Type: application/json` and the body
-  `{"error":"invalid request body"}`
+  `{"error":"invalid request body"}` or `{"error":"invalid attribute value"}`
+- **AND** the attributes of the resource are unchanged
 
 ### Requirement: Changing attributes with a body too large
 gac SHALL answer `PATCH /api/v1/resources/{tenant}/{type}/{id}/attributes` with status `413` and the
-JSON body `{"error":"request body too large"}` when the body is larger than 1048576 bytes (1 MiB),
+JSON body `{"error":"request body too large"}` when the body is larger than 65536 bytes (64 KiB),
 without changing anything.
 
 #### Scenario: Oversized patch body is rejected
 - **WHEN** a client sends `PATCH /api/v1/resources/acme/document/42/attributes` with a body of
-  1048577 bytes
+  65537 bytes
 - **THEN** gac answers `413` with `Content-Type: application/json` and the body
   `{"error":"request body too large"}`
 
 #### Scenario: Patch body at the limit is accepted
 - **GIVEN** the resource `urn:gac:acme:document:42` is stored
 - **WHEN** a client sends `PATCH /api/v1/resources/acme/document/42/attributes` with a valid body
-  padded with spaces to exactly 1048576 bytes
+  padded with spaces to exactly 65536 bytes
 - **THEN** gac answers `200`
 
 ### Requirement: Accepted methods on attributes paths
