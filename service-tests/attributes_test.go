@@ -51,8 +51,8 @@ func TestAttributesAreSetAndReadBack(t *testing.T) {
 	}
 }
 
-// TestSeveralAttributesChangeInOneRequest verifies one PATCH sets, updates and removes attributes
-// and answers the state after the change.
+// TestSeveralAttributesChangeInOneRequest verifies one PATCH sets, updates and removes attributes,
+// answers the state after the change and leaves that state stored.
 func TestSeveralAttributesChangeInOneRequest(t *testing.T) {
 	t.Parallel()
 	// Setup
@@ -70,13 +70,21 @@ func TestSeveralAttributesChangeInOneRequest(t *testing.T) {
 	status, _, body := gac.send(t, http.MethodPatch,
 		"/api/v1/resources/acme/document/42/attributes",
 		`{"team":"B","classification":"public","draft":null}`)
+	getStatus, getBody := gac.get(t, "/api/v1/resources/acme/document/42/attributes")
 
 	// Assert
 	if status != http.StatusOK {
 		t.Errorf("status = %d, want 200", status)
 	}
-	if want := `{"classification":"public","team":"B"}`; body != want {
+	want := `{"classification":"public","team":"B"}`
+	if body != want {
 		t.Errorf("body = %s, want %s", body, want)
+	}
+	if getStatus != http.StatusOK {
+		t.Errorf("GET status = %d, want 200", getStatus)
+	}
+	if getBody != want {
+		t.Errorf("GET body = %s, want %s", getBody, want)
 	}
 }
 
