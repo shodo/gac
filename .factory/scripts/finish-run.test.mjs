@@ -196,3 +196,22 @@ test('factoryPosts picks what the factory posted earlier and is not hidden yet',
   // Assert
   assert.deepEqual(ids, ['R1', 'C1', 'C3', 'I1']);
 });
+
+// The path is the agent's text: a link only for a file of the diff, never with the key in it, and
+// never one a parenthesis could end.
+test('renderFinal links only files of the diff, redacted text stays unlinked', () => {
+  // Setup
+  const key = 'zen-key-0123456789abcdefghijklmnop';
+  const s = state({ findings: [
+    bug({ path: 'internal/a(b).go', line: 2 }),
+    bug({ path: 'internal/not-in-diff.go', line: 3 }),
+    bug({ path: `internal/${key}.go`, line: 4 }),
+  ] });
+  const commentable = new Map([['internal/a(b).go', new Set([9])], [`internal/${key}.go`, new Set([9])]]);
+  // SUT
+  const { body } = render(s, { commentable, safe: safeText(key, new Set()) });
+  // Assert
+  assert.match(body, /\[`a\(b\)\.go:2`\]\(https:\/\/github\.com\/o\/r\/blob\/b{40}\/internal\/a%28b%29\.go#L2\)/);
+  assert.match(body, /\| `internal\/not-in-diff\.go:3` \|/);
+  assert.ok(!body.includes(key));
+});

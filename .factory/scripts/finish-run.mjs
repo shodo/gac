@@ -137,30 +137,34 @@ export function placeFindings({ findings, state, commentable, unchangedSince }) 
   return { comments, inBody };
 }
 
-// A link's text: the file name and line, in a code span. The full path is in the link and in the
-// comment.
-function placeText(finding) {
-  const name = String(finding.path).split('/').pop().replace(/[`\r\n]/g, '');
-  return `\`${name}${finding.line ? `:${finding.line}` : ''}\``;
-}
+// A path segment for a URL in markdown: also the characters encodeURIComponent leaves that would
+// end the link.
+const urlSegment = (text) => encodeURIComponent(text).replace(/[()!'*~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 
-// The link to a finding: its comment on the code (`links`, by number, once posted), or the line of
-// the file in the reviewed commit.
-function placeLink(finding, links, blobUrl) {
+// Where a finding is: the file name and line in a code span, linked to its comment on the code
+// (`links`, by number, once posted) or to the line of the file in the reviewed commit. The path is
+// the agent's text: it is linked only when it is a file of the diff (`files`) and redaction leaves
+// it alone, otherwise shown redacted with no link.
+function placeLink(finding, { links, blobUrl, safe, files }) {
   if (!finding.path) return '';
-  const url = links.get(finding.number) ?? `${blobUrl}/${finding.path.split('/').map(encodeURIComponent).join('/')}${finding.line ? `#L${finding.line}` : ''}`;
-  return `[${placeText(finding)}](${url})`;
+  const path = String(finding.path);
+  const line = finding.line ? `:${finding.line}` : '';
+  const shown = safe(path);
+  if (shown !== path || !files.has(path)) return `\`${shown.replace(/[`\r\n|]/g, ' ')}${line}\``;
+  const name = path.split('/').pop().replace(/[`\r\n|]/g, ' ');
+  const url = links.get(finding.number) ?? `${blobUrl}/${path.split('/').map(urlSegment).join('/')}${finding.line ? `#L${finding.line}` : ''}`;
+  return `[\`${name}${line}\`](${url})`;
 }
 
 // The summary table: every finding left, with the link to its comment.
-export function summaryTable(findings, safe, links, blobUrl) {
+export function summaryTable(findings, safe, place) {
   if (findings.length === 0) return [];
   const rows = findings.map((f) => {
     const title = f.title || (f.problem.length > 100 ? `${f.problem.slice(0, 99)}…` : f.problem);
     const severity = f.severity === 'minor' ? 'minor' : '**blocking**';
     const who = isForAPerson(f) ? '**you**' : 'implementer';
     const text = safe(title).replace(/[`\s]+/g, ' ').replace(/\|/g, '\\|').trim();
-    return `| ${f.number} | ${severity} | ${who} | \`${text}\` | ${placeLink(f, links, blobUrl)} |`;
+    return `| ${f.number} | ${severity} | ${who} | \`${text}\` | ${place(f)} |`;
   });
   return ['| # | Severity | For | Problem | Where |', '|---|---|---|---|---|', ...rows, ''];
 }
@@ -173,12 +177,13 @@ export function renderFinal({ state, outcome, safe, commentable, unchangedSince,
   const findings = sortFindings(state.findings);
   const { comments, inBody } = placeFindings({ findings, state, commentable, unchangedSince });
   const byNumber = new Map(findings.map((f) => [f.number, f]));
+  const place = (f, withLinks = links) => placeLink(f, { links: withLinks, blobUrl, safe, files: commentable });
   const parts = [
     `### Factory \`${change}\`: ${outcome.title}`,
     '',
     finalReason(state),
     '',
-    ...summaryTable(findings, safe, links, blobUrl),
+    ...summaryTable(findings, safe, place),
     NEXT_STEP[outcome.title],
     '',
   ];
@@ -193,7 +198,7 @@ export function renderFinal({ state, outcome, safe, commentable, unchangedSince,
     parts.push(`**\`${CHECK_TITLES[check.name]}\` failed**: the end of its log`, '', fence(safe(check.log || '(no output)')), '');
   }
   if (inBody.length > 0) {
-    parts.push('**Findings without a comment on the code**', '', ...inBody.flatMap((f) => [`${renderFindingText(f, safe, f.nearLine)}${f.path ? `\n\nIn ${placeLink(f, new Map(), blobUrl)}.` : ''}`, '']));
+    parts.push('**Findings without a comment on the code**', '', ...inBody.flatMap((f) => [`${renderFindingText(f, safe, f.nearLine)}${f.path ? `\n\nIn ${place(f, new Map())}.` : ''}`, '']));
   }
   parts.push(`${costLine(state)} Run [${runUrl.split('/').pop()}](${runUrl}), model \`${String(model).replace(/[`\r\n|]/g, '')}\`, commit \`${state.commit.slice(0, 7)}\`.`, '');
   return {
