@@ -137,7 +137,7 @@ A resource's attributes are served at `/api/v1/resources/{tenant}/{type}/{id}/at
 | Endpoint | Answer |
 | --- | --- |
 | `GET /api/v1/resources/{tenant}/{type}/{id}/attributes` | `200` with the attributes as a JSON object, `{}` when it has none, `404 {"error":"resource not found"}` when no resource has that URN, `400 {"error":"invalid resource URN"}` when a part is not a valid URN part |
-| `PATCH /api/v1/resources/{tenant}/{type}/{id}/attributes` | `200` with the attributes after the change, `404 {"error":"resource not found"}` when no resource has that URN, `400 {"error":"invalid resource URN"}` when a part is not a valid URN part, `400 {"error":"invalid attribute name"}` when a member name is invalid or appears twice, `400 {"error":"invalid attribute value"}` when a value is invalid, `400 {"error":"invalid request body"}` when the body is malformed, `413 {"error":"request body too large"}` above 1048576 bytes |
+| `PATCH /api/v1/resources/{tenant}/{type}/{id}/attributes` | `200` with the attributes after the change, `404 {"error":"resource not found"}` when no resource has that URN, `400 {"error":"invalid resource URN"}` when a part is not a valid URN part, `400 {"error":"invalid attribute name"}` when a member name is invalid or appears twice, `400 {"error":"invalid attribute value"}` when a value is invalid, `400 {"error":"invalid request body"}` when the body is malformed, `413 {"error":"request body too large"}` above 65536 bytes (64 KiB) |
 
 An attribute name is 1 to 64 characters long, starts with an ASCII letter and contains only ASCII
 letters, digits and underscores. Names are case-sensitive and never normalized. An attribute value
