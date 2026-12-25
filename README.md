@@ -79,13 +79,15 @@ docker compose -f service-tests/compose.yaml down -v
 | `POST /api/v1/resources` | `201` with the resource representation and a `Location` header holding its get path, `409 {"error":"resource already exists"}` when the URN is stored, `400 {"error":"invalid resource URN"}` when a part is missing or not a valid URN part, `400 {"error":"invalid request body"}` when the body is malformed, `413 {"error":"request body too large"}` above 4096 bytes |
 | `DELETE /api/v1/resources/{tenant}/{type}/{id}` | `204` with no body, `404 {"error":"resource not found"}` when no resource has that URN, `400 {"error":"invalid resource URN"}` when a part is not a valid URN part |
 
-Each path accepts its own methods: `/api/v1/resources` accepts `GET`, `HEAD` and `POST`, and
-`/api/v1/resources/{tenant}/{type}/{id}` accepts `GET`, `HEAD` and `DELETE`. Any other method
-answers `405 {"error":"method not allowed"}` with an `Allow` header naming that path's methods:
-`GET, HEAD, POST` for the list path and `GET, HEAD, DELETE` for a resource path. Unknown paths
-under `/api/v1/` answer `404 {"error":"not found"}`. Unexpected failures, such as an unreachable
-database, answer `500 {"error":"internal error"}` without exposing the cause. The endpoints are
-open to every caller for now: no credentials are required and any sent are ignored.
+Each path accepts its own methods: `/api/v1/resources` accepts `GET`, `HEAD` and `POST`,
+`/api/v1/resources/{tenant}/{type}/{id}` accepts `GET`, `HEAD` and `DELETE`, and
+`/api/v1/resources/{tenant}/{type}/{id}/attributes` accepts `GET`, `HEAD` and `PATCH`. Any other
+method answers `405 {"error":"method not allowed"}` with an `Allow` header naming that path's
+methods: `GET, HEAD, POST` for the list path, `GET, HEAD, DELETE` for a resource path and
+`GET, HEAD, PATCH` for an attributes path. Unknown paths under `/api/v1/` answer
+`404 {"error":"not found"}`. Unexpected failures, such as an unreachable database, answer
+`500 {"error":"internal error"}` without exposing the cause. The endpoints are open to every
+caller for now: no credentials are required and any sent are ignored.
 
 A resource is represented as:
 
@@ -127,6 +129,58 @@ stored. A page after the last one is `200` with an empty `resources` array. An i
 answers `400 {"error":"invalid page"}`; an invalid `page_size` answers
 `400 {"error":"invalid page size"}`. Both endpoints accept no filter; other query parameters are
 ignored.
+
+#### Attributes
+
+A resource's attributes are served at `/api/v1/resources/{tenant}/{type}/{id}/attributes`:
+
+| Endpoint | Answer |
+| --- | --- |
+| `GET /api/v1/resources/{tenant}/{type}/{id}/attributes` | `200` with the attributes as a JSON object, `{}` when it has none, `404 {"error":"resource not found"}` when no resource has that URN, `400 {"error":"invalid resource URN"}` when a part is not a valid URN part |
+| `PATCH /api/v1/resources/{tenant}/{type}/{id}/attributes` | `200` with the attributes after the change, `404 {"error":"resource not found"}` when no resource has that URN, `400 {"error":"invalid resource URN"}` when a part is not a valid URN part, `400 {"error":"invalid attribute name"}` when a member name is invalid or appears twice, `400 {"error":"invalid attribute value"}` when a value is invalid, `400 {"error":"invalid request body"}` when the body is malformed, `413 {"error":"request body too large"}` above 1048576 bytes |
+
+An attribute name is 1 to 64 characters long, starts with an ASCII letter and contains only ASCII
+letters, digits and underscores. Names are case-sensitive and never normalized. An attribute value
+is one of these kinds, inferred from its JSON form:
+
+- `string`: a JSON string; valid UTF-8 without U+0000.
+- `long`: a JSON integer literal from `-9007199254740991` to `9007199254740991` (±(2^53-1)); a
+  number with a fraction or exponent is not a value.
+- `boolean`: `true` or `false`.
+- `set`: a JSON array of zero or more distinct scalars of one kind (no set or record among them);
+  its elements are sorted in the response (strings byte by byte, longs numerically, `false` before
+  `true`).
+- `record`: a JSON object whose field names follow the attribute name rules and whose field values
+  are of any kind, nested at most 32 levels deep (a record with no nested record is 1 level deep);
+  its fields are sorted by name in the response.
+
+`null` is not an attribute value. There is no limit on how many attributes a resource has.
+
+The attributes representation is a JSON object with one member per attribute, sorted by name byte
+by byte. Setting `team` to `"A"`, `level` to `3` and `tags` to the set of `"x"` and `"a"`:
+
+```json
+{"team":"A","level":3,"tags":["x","a"]}
+```
+
+answers `200` with:
+
+```json
+{"level":3,"tags":["a","x"],"team":"A"}
+```
+
+and the same body is returned by `GET`. A resource without attributes is `{}`.
+
+A `PATCH` body is a JSON Merge Patch object (RFC 7396): each member sets the attribute of that
+name, `null` removes it, absent names are left unchanged, and a name changed twice answers
+`400 {"error":"invalid attribute name"}`. All changes are applied at once or none is: a rejected
+change leaves every stored attribute unchanged, and the error body never echoes the rejected name
+or value. The request `Content-Type` is not checked, so `application/merge-patch+json` and
+`application/json` are both accepted. The body must be a single JSON object: an empty body, invalid
+JSON, a non-object, trailing content or nesting objects and arrays more than 10000 levels deep (the
+patch object included) answers `400 {"error":"invalid request body"}`. A PATCH body larger than
+1048576 bytes (1 MiB) answers `413 {"error":"request body too large"}`. Unexpected failures on
+these endpoints answer `500 {"error":"internal error"}` without exposing the cause.
 
 ### Service tests
 

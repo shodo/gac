@@ -45,11 +45,11 @@ this change writes no domain, persistence or migration code. Tests are black-box
 
 ## 3. Service tests and documentation
 
-- [ ] 3.1 Add `service-tests/attributes_test.go` with the service tests listed in design D5,
+- [x] 3.1 Add `service-tests/attributes_test.go` with the service tests listed in design D5,
   creating resources with `createResource`, and add the attributes `GET` and `PATCH` to the requests of the
   database-failure service test; `go vet -tags servicetest ./service-tests/...
   ./internal/authz/infra/...` passes
-- [ ] 3.2 Add an "Attributes" part to the "Resource endpoints" section of `README.md`: both routes,
+- [x] 3.2 Add an "Attributes" part to the "Resource endpoints" section of `README.md`: both routes,
   the value kinds and their JSON form, name rules, records nested at most 32 levels, no limit on attributes but a 1 MiB patch body,
   Merge Patch with `null` to remove, atomicity, and
   the error bodies with their status codes; verify that the documented examples match the service
