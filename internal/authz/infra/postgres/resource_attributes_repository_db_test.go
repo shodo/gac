@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -184,7 +185,7 @@ func TestResourceAttributes_ChangingAttributesOfUnknownResourceIsNotFound(t *tes
 }
 
 // TestResourceAttributes_SetThenGetRoundTripOfEveryKind verifies every value kind survives a write
-// and read through the jsonb column in canonical form.
+// and read through the jsonb column in canonical form, including a record nested 32 levels deep.
 func TestResourceAttributes_SetThenGetRoundTripOfEveryKind(t *testing.T) {
 	t.Parallel()
 	// Setup
@@ -196,12 +197,14 @@ func TestResourceAttributes_SetThenGetRoundTripOfEveryKind(t *testing.T) {
 	if err := resources.Add(ctx, mustTestResource(t, urn)); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
+	deepRecord := strings.Repeat(`{"field":`, 32) + `"leaf"` + strings.Repeat(`}`, 32)
 	want := map[string]string{
 		"classification": `"confidential"`,
 		"count":          `9007199254740991`,
 		"draft":          `true`,
 		"zones":          `["eu","us"]`,
 		"meta":           `{"geo":{"country":"IT"},"tags":["a","b"]}`,
+		"deep":           deepRecord,
 	}
 	err := updateTestAttributes(t, ctx, attributes, urn,
 		domain.SetAttribute(mustTestAttributeName(t, "classification"), mustTestAttributeValue(t, want["classification"])),
@@ -209,6 +212,7 @@ func TestResourceAttributes_SetThenGetRoundTripOfEveryKind(t *testing.T) {
 		domain.SetAttribute(mustTestAttributeName(t, "draft"), mustTestAttributeValue(t, want["draft"])),
 		domain.SetAttribute(mustTestAttributeName(t, "zones"), mustTestAttributeValue(t, `["us","eu"]`)),
 		domain.SetAttribute(mustTestAttributeName(t, "meta"), mustTestAttributeValue(t, `{"tags":["b","a"],"geo":{"country":"IT"}}`)),
+		domain.SetAttribute(mustTestAttributeName(t, "deep"), mustTestAttributeValue(t, deepRecord)),
 	)
 	if err != nil {
 		t.Fatalf("Update: %v", err)

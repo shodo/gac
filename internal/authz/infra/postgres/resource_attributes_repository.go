@@ -36,7 +36,7 @@ const (
 	updatingAttributesErrorFormat = "updating attributes of %s: %w"
 	storedAttributeInvalidFormat  = "stored attribute is invalid: %v"
 
-	rollbackTimeout = 5 * time.Second
+	rollbackTimeout = 1 * time.Second
 )
 
 // ResourceAttributesRepository stores the attributes of resources in PostgreSQL.

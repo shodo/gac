@@ -8,7 +8,10 @@ import (
 	"unicode/utf8"
 )
 
-const maxSafeLong = 1<<53 - 1
+const (
+	maxSafeLong    = 1<<53 - 1
+	maxRecordDepth = 32
+)
 
 // ErrInvalidAttributeValue is wrapped by every error raised while building or parsing an
 // attribute value.
@@ -56,6 +59,7 @@ type AttributeValue struct {
 	boolean  bool
 	elements []AttributeValue
 	fields   map[AttributeName]AttributeValue
+	depth    int
 }
 
 // NewStringValue builds a string attribute value. The text must be valid UTF-8 and contain no
@@ -111,9 +115,10 @@ func NewSetValue(elements ...AttributeValue) (AttributeValue, error) {
 	return AttributeValue{kind: KindSet, elements: sorted}, nil
 }
 
-// NewRecordValue builds a record from its fields.
+// NewRecordValue builds a record from its fields. A record may be nested at most 32 levels deep.
 func NewRecordValue(fields map[AttributeName]AttributeValue) (AttributeValue, error) {
 	copied := make(map[AttributeName]AttributeValue, len(fields))
+	maxFieldDepth := 0
 	for name, value := range fields {
 		if !validAttributeNameValue(name) {
 			return AttributeValue{}, fmt.Errorf("%w: field name is invalid", ErrInvalidAttributeValue)
@@ -121,9 +126,20 @@ func NewRecordValue(fields map[AttributeName]AttributeValue) (AttributeValue, er
 		if !validValueKind(value.kind) {
 			return AttributeValue{}, fmt.Errorf("%w: record field value is invalid", ErrInvalidAttributeValue)
 		}
+		if value.depth > maxFieldDepth {
+			maxFieldDepth = value.depth
+		}
 		copied[name] = value
 	}
-	return AttributeValue{kind: KindRecord, fields: copied}, nil
+	depth := maxFieldDepth + 1
+	if depth > maxRecordDepth {
+		return AttributeValue{}, recordTooDeepError()
+	}
+	return AttributeValue{kind: KindRecord, fields: copied, depth: depth}, nil
+}
+
+func recordTooDeepError() error {
+	return fmt.Errorf("%w: record: must be nested at most %d levels", ErrInvalidAttributeValue, maxRecordDepth)
 }
 
 // Kind is the kind of the value.

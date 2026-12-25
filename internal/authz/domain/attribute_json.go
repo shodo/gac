@@ -58,7 +58,7 @@ func ParseAttributeValue(data []byte) (AttributeValue, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	value, err := parseAttributeValue(dec)
+	value, err := parseAttributeValue(dec, 0)
 	if err != nil {
 		return AttributeValue{}, err
 	}
@@ -151,7 +151,7 @@ func hexDigitValue(b byte) (rune, bool) {
 	}
 }
 
-func parseAttributeValue(dec *json.Decoder) (AttributeValue, error) {
+func parseAttributeValue(dec *json.Decoder, recordDepth int) (AttributeValue, error) {
 	token, err := dec.Token()
 	if err != nil {
 		if errors.Is(err, io.EOF) {
@@ -159,17 +159,21 @@ func parseAttributeValue(dec *json.Decoder) (AttributeValue, error) {
 		}
 		return AttributeValue{}, fmt.Errorf(malformedJSONMessage, ErrInvalidAttributeValue)
 	}
-	return parseTokenValue(dec, token)
+	return parseTokenValue(dec, token, recordDepth)
 }
 
-func parseTokenValue(dec *json.Decoder, token json.Token) (AttributeValue, error) {
+func parseTokenValue(dec *json.Decoder, token json.Token, recordDepth int) (AttributeValue, error) {
 	switch t := token.(type) {
 	case json.Delim:
 		switch t {
 		case jsonSetOpen:
-			return parseSetValue(dec)
+			return parseSetValue(dec, recordDepth)
 		case jsonRecordOpen:
-			return parseRecordValue(dec)
+			nextDepth := recordDepth + 1
+			if nextDepth > maxRecordDepth {
+				return AttributeValue{}, recordTooDeepError()
+			}
+			return parseRecordValue(dec, nextDepth)
 		default:
 			return AttributeValue{}, fmt.Errorf("%w: unexpected delimiter", ErrInvalidAttributeValue)
 		}
@@ -186,7 +190,7 @@ func parseTokenValue(dec *json.Decoder, token json.Token) (AttributeValue, error
 	}
 }
 
-func parseSetValue(dec *json.Decoder) (AttributeValue, error) {
+func parseSetValue(dec *json.Decoder, recordDepth int) (AttributeValue, error) {
 	elements := make([]AttributeValue, 0)
 	for dec.More() {
 		token, err := dec.Token()
@@ -196,7 +200,7 @@ func parseSetValue(dec *json.Decoder) (AttributeValue, error) {
 		if delim, ok := token.(json.Delim); ok && (delim == jsonSetOpen || delim == jsonRecordOpen) {
 			return AttributeValue{}, fmt.Errorf("%w: set elements must be scalars", ErrInvalidAttributeValue)
 		}
-		element, err := parseTokenValue(dec, token)
+		element, err := parseTokenValue(dec, token, recordDepth)
 		if err != nil {
 			return AttributeValue{}, err
 		}
@@ -208,7 +212,7 @@ func parseSetValue(dec *json.Decoder) (AttributeValue, error) {
 	return NewSetValue(elements...)
 }
 
-func parseRecordValue(dec *json.Decoder) (AttributeValue, error) {
+func parseRecordValue(dec *json.Decoder, recordDepth int) (AttributeValue, error) {
 	fields := make(map[AttributeName]AttributeValue)
 	seen := make(map[string]struct{})
 	for dec.More() {
@@ -228,7 +232,7 @@ func parseRecordValue(dec *json.Decoder) (AttributeValue, error) {
 		if err != nil {
 			return AttributeValue{}, fmt.Errorf("%w: field name is invalid", ErrInvalidAttributeValue)
 		}
-		value, err := parseAttributeValue(dec)
+		value, err := parseAttributeValue(dec, recordDepth)
 		if err != nil {
 			return AttributeValue{}, err
 		}

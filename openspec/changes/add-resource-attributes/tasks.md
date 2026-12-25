@@ -114,19 +114,19 @@ Task 5.1 removed `maxRecordDepth` with the other limits; the specs now limit the
 to 32 levels, because `encoding/json` and PostgreSQL already stop at a depth of their own (design
 D2). The rollback context of design D7 is already implemented; only its timeout changes (6.3).
 
-- [ ] 6.1 Values and parsing (design D2, D3): add `maxRecordDepth = 32` and the `depth` of a
+- [x] 6.1 Values and parsing (design D2, D3): add `maxRecordDepth = 32` and the `depth` of a
   record to `AttributeValue`; make `NewRecordValue` reject a record deeper than 32 levels, and make
   `ParseAttributeValue` reject at once a `{` that would open level 33; verify with unit tests for
   "Deeply nested record is accepted" (32 levels) and "Record nested too deep is rejected" (33
   levels) built with `NewRecordValue`, and "JSON record nested too deep is rejected" (32 levels
   accepted; 33 and 100000 levels rejected with the depth error, not "malformed JSON"); `make check`
   passes
-- [ ] 6.2 Adapter tests (design D8): in `resource_attributes_repository_db_test.go` add a record
+- [x] 6.2 Adapter tests (design D8): in `resource_attributes_repository_db_test.go` add a record
   nested 32 levels deep to the set-then-get round trip; `go vet -tags servicetest
   ./service-tests/... ./internal/authz/infra/...` passes; `make check` passes
 - [ ] 6.3 Adapter (design D7): set `rollbackTimeout` to `1 * time.Second` in
   `internal/authz/infra/postgres/resource_attributes_repository.go`; `make check` passes
-- [ ] 6.4 Run `make check`, `make service-test`, then `git fetch` and `make check-branch-name`; all
+- [x] 6.4 Run `make check`, `make service-test`, then `git fetch` and `make check-branch-name`; all
   pass. Check that every scenario in `specs/resource-attributes/spec.md` has a test named after it
 
 ## Workflow follow-up

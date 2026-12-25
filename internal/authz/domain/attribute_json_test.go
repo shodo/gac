@@ -108,6 +108,54 @@ func TestParseAttributeValue_DuplicateFieldNameIsRejected(t *testing.T) {
 	}
 }
 
+func nestedRecordJSON(levels int) string {
+	return strings.Repeat(`{"a":`, levels) + `"leaf"` + strings.Repeat(`}`, levels)
+}
+
+// TestParseAttributeValue_JSONRecordNestedTooDeepIsRejected verifies a JSON record of 32 levels is
+// parsed while 33 and 100000 levels fail with the depth rule instead of a malformed-JSON error, so
+// the work stays bounded and the failure names the rule.
+func TestParseAttributeValue_JSONRecordNestedTooDeepIsRejected(t *testing.T) {
+	cases := []struct {
+		name    string
+		levels  int
+		wantErr bool
+	}{
+		{"32 levels accepted", 32, false},
+		{"33 levels rejected", 33, true},
+		{"100000 levels rejected", 100000, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Setup
+			data := []byte(nestedRecordJSON(tc.levels))
+
+			// SUT
+			value, err := domain.ParseAttributeValue(data)
+
+			// Assert
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("ParseAttributeValue(%d levels): %v", tc.levels, err)
+				}
+				if value.Kind() != domain.KindRecord {
+					t.Errorf("Kind() = %v, want record", value.Kind())
+				}
+				return
+			}
+			if !errors.Is(err, domain.ErrInvalidAttributeValue) {
+				t.Fatalf("ParseAttributeValue error = %v, want ErrInvalidAttributeValue", err)
+			}
+			if !strings.Contains(err.Error(), "record: must be nested at most 32 levels") {
+				t.Errorf("ParseAttributeValue error = %v, want the depth rule", err)
+			}
+			if strings.Contains(err.Error(), "malformed JSON") {
+				t.Errorf("ParseAttributeValue error = %v, must not be a malformed-JSON error", err)
+			}
+		})
+	}
+}
+
 // TestParseAttributeValue_MalformedJSONIsRejected verifies incomplete JSON, empty text and trailing
 // data fail with "invalid attribute value".
 func TestParseAttributeValue_MalformedJSONIsRejected(t *testing.T) {

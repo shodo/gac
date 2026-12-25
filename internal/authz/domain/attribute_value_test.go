@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/shodo/gac/internal/authz/domain"
@@ -366,16 +367,16 @@ func nestedRecord(t *testing.T, levels int) domain.AttributeValue {
 	return value
 }
 
-// TestAttributeValue_DeeplyNestedRecordIsAccepted verifies a record has no depth limit, so a
-// record nested 10 levels deep is created.
+// TestAttributeValue_DeeplyNestedRecordIsAccepted verifies a record nested 32 levels deep is
+// created, the deepest record the domain accepts.
 func TestAttributeValue_DeeplyNestedRecordIsAccepted(t *testing.T) {
 	// SUT
-	value := nestedRecord(t, 10)
+	value := nestedRecord(t, 32)
 
 	// Assert
 	field := mustAttributeName(t, "field")
 	current := value
-	for level := range 10 {
+	for level := range 32 {
 		if current.Kind() != domain.KindRecord {
 			t.Fatalf("level %d Kind() = %v, want record", level, current.Kind())
 		}
@@ -394,6 +395,26 @@ func TestAttributeValue_DeeplyNestedRecordIsAccepted(t *testing.T) {
 	}
 	if text, ok := current.Text(); !ok || text != "leaf" {
 		t.Errorf("leaf Text() = %q, %v; want \"leaf\", true", text, ok)
+	}
+}
+
+// TestAttributeValue_RecordNestedTooDeepIsRejected verifies a record nested 33 levels deep is
+// rejected with the depth rule, so recursion stays bounded.
+func TestAttributeValue_RecordNestedTooDeepIsRejected(t *testing.T) {
+	// Setup
+	fields := map[domain.AttributeName]domain.AttributeValue{
+		mustAttributeName(t, "field"): nestedRecord(t, 32),
+	}
+
+	// SUT
+	_, err := domain.NewRecordValue(fields)
+
+	// Assert
+	if !errors.Is(err, domain.ErrInvalidAttributeValue) {
+		t.Fatalf("NewRecordValue error = %v, want ErrInvalidAttributeValue", err)
+	}
+	if !strings.Contains(err.Error(), "32 levels") {
+		t.Errorf("NewRecordValue error = %v, want the depth rule message", err)
 	}
 }
 
