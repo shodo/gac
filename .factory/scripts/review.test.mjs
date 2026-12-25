@@ -207,7 +207,8 @@ test('the review reports a pass whose message holds no review, and calls the rev
   assert.equal(verdict, null);
   assert.equal(comments.length, 0);
   assert.match(body, /NEEDS HUMAN/);
-  assert.match(body, /1 review pass\(es\) left no usable result/);
+  assert.match(body, /\*\*Why:\*\* no usable result from the other code pass \(the final message holds no valid JSON\): nobody looked at what it covers after the last round \(1 of 1\)\./);
+  assert.match(body, /round 1: 0 blocking for the implementer, 0 for you, no usable result from other code/);
 });
 
 // A pass whose job failed leaves no review.json: the review says so.
@@ -221,6 +222,7 @@ test('the review reports a missing pass', () => {
   assert.equal(verdict, null);
   assert.equal(outcome.missing, 1);
   assert.equal(outcome.passes.find((p) => p.pass === 'concurrency').error, 'the pass left no result');
+  assert.deepEqual(outcome.incomplete, [{ pass: 'concurrency', reason: 'the pass left no result' }]);
 });
 
 test('the review approves when every pass is clean, and adds up steps and cost', () => {

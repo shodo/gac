@@ -17,6 +17,11 @@
 // redacted, and the agent's message is left out whole when it contains the key: the artifact of a
 // public repository can be downloaded by any signed-in user.
 //
+// With ANSWER_CHECK=review (the review passes, not the verifier), also says whether the conclude
+// job will be able to read the message, in GITHUB_OUTPUT: readable=true|false, error=<why not>
+// (fixed texts of parseReview, never the agent's) and session=<the OpenCode session id>, so that
+// the workflow can ask the agent, once, to send its answer again.
+//
 // Runs in the review job, after the agent. The logs were written by the branch's code and the
 // message by the agent: the conclude and finish jobs validate and redact them again.
 
@@ -26,6 +31,7 @@ import { pathToFileURL } from 'node:url';
 import { logError } from './lib/log.mjs';
 import { containsKey, redact } from './lib/text.mjs';
 import { parseEvents, summarize, summarizeTimes, renderSummary } from './summarize-agent-run.mjs';
+import { parseReview } from './lib/review.mjs';
 
 export const CHECKS = ['make-check', 'service-test'];
 const LOG_TAIL_LINES = 80;
@@ -61,6 +67,17 @@ export function reviewFile({ summary, checks, key, keep }) {
   };
 }
 
+const SESSION_ID = /^ses_[A-Za-z0-9]{1,64}$/;
+
+// Whether the conclude job can read the review's message (the one written to review.json), and
+// the session to continue when it cannot: { readable, error, session }. The session id comes from
+// the events, and only an id of the expected form is kept.
+export function answerCheck(file, events) {
+  const { error } = parseReview(file.message);
+  const ids = events.map((e) => e.sessionID).filter((id) => typeof id === 'string' && SESSION_ID.test(id));
+  return { readable: !error, error: error ?? '', session: ids.length > 0 ? ids[ids.length - 1] : '' };
+}
+
 function main() {
   const [eventsFile, checksDir, keepFile, outDir] = process.argv.slice(2);
   if (!eventsFile || !checksDir || !keepFile || !outDir) {
@@ -80,7 +97,13 @@ function main() {
     appendFileSync(env.GITHUB_STEP_SUMMARY, renderSummary({ change, model: env.MODEL ?? '', summary, key, times, role: env.PASS ? `Reviewer, ${env.PASS} pass` : 'Reviewer' }));
   }
   mkdirSync(outDir, { recursive: true });
-  writeFileSync(join(outDir, 'review.json'), `${JSON.stringify(reviewFile({ summary, checks, key, keep }))}\n`);
+  const file = reviewFile({ summary, checks, key, keep });
+  writeFileSync(join(outDir, 'review.json'), `${JSON.stringify(file)}\n`);
+  if (env.ANSWER_CHECK === 'review') {
+    const check = answerCheck(file, events);
+    if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `readable=${check.readable}\nerror=${check.error}\nsession=${check.session}\n`);
+    console.log(check.readable ? 'the review can be read' : `the review cannot be read: ${check.error}`);
+  }
   if (containsKey(summary.allText, key)) {
     console.log('::warning::the reviewer\'s text contains the API key: it is left out of the review; rotate the key');
   }

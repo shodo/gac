@@ -387,8 +387,18 @@ export function limitBody(body) {
 //   failed       the checks that did not pass, with the end of their log
 //   unexplained  the passes that asked for changes with findings that could not be read
 //   missing      the passes that gave no usable result
+//   incomplete   the passes counted in missing or unexplained, each with why: { pass, reason }
 //   passes       per pass: steps, cost, number of findings, files of its own it did not read
 //   verification steps, cost and the error when its message could not be read
+// Why a parsed pass cannot be relied on, or null when it can: no usable result, or a request for
+// changes whose findings could not all be read. Fixed texts only, never the agent's.
+export function incompleteReason(parsed) {
+  if (parsed.error) return parsed.error;
+  if (parsed.dropped > 0) return `${parsed.dropped} of its findings could not be read`;
+  if (parsed.verdict === 'request_changes' && parsed.findings.length === 0) return 'it asked for changes without findings';
+  return null;
+}
+
 export function concludeReview({ reviews, passes, verification, outcomes, changedFiles = [] }) {
   const ran = knownPasses(passes);
   const parsedByPass = parsePasses(reviews, ran);
@@ -431,6 +441,7 @@ export function concludeReview({ reviews, passes, verification, outcomes, change
     failed,
     unexplained: parsedList.filter((p) => !p.error && (p.dropped > 0 || (p.verdict === 'request_changes' && p.findings.length === 0))).length,
     missing: parsedList.filter((p) => p.error).length,
+    incomplete: ran.map((pass) => ({ pass, reason: incompleteReason(parsedByPass[pass]) })).filter((p) => p.reason !== null),
     passes: passRows,
     verification: verification
       ? { steps: count(verification.steps), cost: money(verification.cost_usd), error: checked?.error ?? null }

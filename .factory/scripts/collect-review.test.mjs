@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { tail, checkResult, reviewFile } from './collect-review.mjs';
+import { tail, checkResult, reviewFile, answerCheck } from './collect-review.mjs';
 import { publicTokens } from './lib/public-tokens.mjs';
 import { newRepo } from './testing/repo.mjs';
 
@@ -63,4 +63,21 @@ test('publicTokens collects the long words of tracked files and paths only', (t)
   assert.ok(tokens.has('TestAttributesRejectTooMany'));
   assert.ok(tokens.has('resource_repository_db_test'));
   assert.ok(!tokens.has('secretlookingtoken1234567890'));
+});
+
+// The answer is checked as the conclude job will read it; the session to continue is only an id of
+// the expected form, so the workflow can ask the agent once to send its answer again.
+test('answerCheck says whether the review can be read and which session to continue', () => {
+  // Setup
+  const valid = { message: '```json\n{"verdict":"approve","summary":"s","examined":[],"findings":[]}\n```' };
+  const broken = { message: '```json\n{"verdict":"request_changes","findings":[{"problem":"p"\n"fix":"f"}]}\n```' };
+  const events = [{ type: 'step_start', sessionID: 'ses_abc123' }, { type: 'text', sessionID: 'ses_abc123' }];
+  // SUT
+  const ok = answerCheck(valid, events);
+  const bad = answerCheck(broken, events);
+  const forged = answerCheck(broken, [{ type: 'text', sessionID: 'ses_x; rm -rf /' }]);
+  // Assert
+  assert.deepEqual(ok, { readable: true, error: '', session: 'ses_abc123' });
+  assert.deepEqual(bad, { readable: false, error: 'the final message holds no valid JSON', session: 'ses_abc123' });
+  assert.equal(forged.session, '');
 });
