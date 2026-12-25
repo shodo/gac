@@ -21,7 +21,8 @@ func TestParseAttributeValue_KindsAreInferredFromTheJSON(t *testing.T) {
 		{"string", `"acme"`, domain.KindString},
 		{"positive long", `42`, domain.KindLong},
 		{"negative long", `-7`, domain.KindLong},
-		{"boolean", `true`, domain.KindBoolean},
+		{"boolean true", `true`, domain.KindBoolean},
+		{"boolean false", `false`, domain.KindBoolean},
 		{"set", `["a","b"]`, domain.KindSet},
 		{"record", `{"country":"IT"}`, domain.KindRecord},
 	}
@@ -255,7 +256,8 @@ func TestParseAttributeValue_RoundTrip(t *testing.T) {
 	}{
 		{"string", mustStringValue(t, "R&D")},
 		{"long", mustLongValue(t, -42)},
-		{"boolean", domain.NewBooleanValue(true)},
+		{"boolean true", domain.NewBooleanValue(true)},
+		{"boolean false", domain.NewBooleanValue(false)},
 		{"set", mustSetValue(t, mustStringValue(t, "a"), mustStringValue(t, "b"))},
 		{"record", nested},
 	}
