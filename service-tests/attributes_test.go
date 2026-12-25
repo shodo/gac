@@ -162,7 +162,7 @@ func TestRecordValueIsReplacedAsAWhole(t *testing.T) {
 }
 
 // TestAttributeNamesAreCaseSensitiveOverHTTP verifies names differing only in case are distinct
-// attributes.
+// attributes, both in the PATCH response and in the stored state.
 func TestAttributeNamesAreCaseSensitiveOverHTTP(t *testing.T) {
 	t.Parallel()
 	// Setup
@@ -178,13 +178,21 @@ func TestAttributeNamesAreCaseSensitiveOverHTTP(t *testing.T) {
 	// SUT
 	status, _, body := gac.send(t, http.MethodPatch,
 		"/api/v1/resources/acme/document/42/attributes", `{"Owner":"bob"}`)
+	getStatus, getBody := gac.get(t, "/api/v1/resources/acme/document/42/attributes")
 
 	// Assert
 	if status != http.StatusOK {
 		t.Errorf("status = %d, want 200", status)
 	}
-	if want := `{"Owner":"bob","owner":"alice"}`; body != want {
+	want := `{"Owner":"bob","owner":"alice"}`
+	if body != want {
 		t.Errorf("body = %s, want %s", body, want)
+	}
+	if getStatus != http.StatusOK {
+		t.Errorf("GET status = %d, want 200", getStatus)
+	}
+	if getBody != want {
+		t.Errorf("GET body = %s, want %s", getBody, want)
 	}
 }
 
