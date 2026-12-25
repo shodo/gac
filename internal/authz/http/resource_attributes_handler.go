@@ -1,6 +1,7 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -75,8 +76,17 @@ func (h *ResourceAttributesHandler) get(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *ResourceAttributesHandler) update(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength > maxPatchBodyBytes {
+		writeDecodeError(h.logger, w, &http.MaxBytesError{Limit: maxPatchBodyBytes})
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxPatchBodyBytes)
-	changes, err := decodePatchBody(r.Body)
+	payload, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeDecodeError(h.logger, w, err)
+		return
+	}
+	changes, err := decodePatchBody(payload)
 	if err != nil {
 		writeDecodeError(h.logger, w, err)
 		return
@@ -99,8 +109,8 @@ func (h *ResourceAttributesHandler) update(w http.ResponseWriter, r *http.Reques
 	writeJSON(h.logger, w, http.StatusOK, body)
 }
 
-func decodePatchBody(body io.Reader) ([]app.AttributeChangeInput, error) {
-	decoder := json.NewDecoder(body)
+func decodePatchBody(body []byte) ([]app.AttributeChangeInput, error) {
+	decoder := json.NewDecoder(bytes.NewReader(body))
 	token, err := decoder.Token()
 	if err != nil {
 		return nil, err

@@ -512,21 +512,40 @@ func TestRecordAboveDomainNestingLimitReachesTheUpdaterAsRawText(t *testing.T) {
 }
 
 // TestOversizedPatchBodyIsRejected verifies a patch body above the size limit answers 413 without
-// calling the update use case.
+// calling the update use case, even when its content would otherwise be malformed or its length is
+// unknown.
 func TestOversizedPatchBodyIsRejected(t *testing.T) {
-	// Setup
-	valid := `{"team":"A"}`
-	body := valid + strings.Repeat(" ", 65537-len(valid))
-	updater := &fakeResourceAttributesUpdater{}
-	mux := newAttributesTestMux(&fakeResourceAttributesGetter{}, updater, nil)
+	cases := []struct {
+		name          string
+		body          string
+		unknownLength bool
+	}{
+		{"valid body", `{"team":"A"}` + strings.Repeat(" ", 65537-len(`{"team":"A"}`)), false},
+		{"malformed array", "[]" + strings.Repeat(" ", 65537-len("[]")), false},
+		{"malformed token", "x" + strings.Repeat(" ", 65537-len("x")), false},
+		{"unknown length", "[]" + strings.Repeat(" ", 65537-len("[]")), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Setup
+			updater := &fakeResourceAttributesUpdater{}
+			mux := newAttributesTestMux(&fakeResourceAttributesGetter{}, updater, nil)
+			req := httptest.NewRequest(http.MethodPatch,
+				"/api/v1/resources/acme/document/42/attributes", strings.NewReader(tc.body))
+			if tc.unknownLength {
+				req.ContentLength = -1
+			}
+			rec := httptest.NewRecorder()
 
-	// SUT
-	rec := serveBody(mux, http.MethodPatch, "/api/v1/resources/acme/document/42/attributes", body)
+			// SUT
+			mux.ServeHTTP(rec, req)
 
-	// Assert
-	assertJSON(t, rec, http.StatusRequestEntityTooLarge, `{"error":"request body too large"}`)
-	if updater.called {
-		t.Error("updater was called for an oversized body")
+			// Assert
+			assertJSON(t, rec, http.StatusRequestEntityTooLarge, `{"error":"request body too large"}`)
+			if updater.called {
+				t.Error("updater was called for an oversized body")
+			}
+		})
 	}
 }
 
