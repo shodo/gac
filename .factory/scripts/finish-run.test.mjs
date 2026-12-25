@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decideOutcome, finalReason, roundsLine, renderFinal, firstFailure, renderFailure, factoryThreads } from './finish-run.mjs';
+import { decideOutcome, finalReason, roundsLine, renderFinal, firstFailure, renderFailure, factoryThreads, factoryPosts } from './finish-run.mjs';
 import { safeText } from './lib/review.mjs';
 
 const C1 = 'a'.repeat(40);
@@ -138,4 +138,25 @@ test('a last round that leaves only minor findings ends the run complete', () =>
   assert.equal(outcome.title, 'COMPLETE');
   assert.match(why, /no blocking findings\. 1 minor finding\(s\) do not block\. The implementer had no round left for them \(2 of 2\)\./);
   assert.equal(decideOutcome({ state: { ...s, ifLast: 'needs-human' } }).title, 'NEEDS HUMAN');
+});
+
+// Only the latest review stays in view: the factory's earlier reviews, their line comments and its
+// failure comments are hidden, and nobody else's.
+test('factoryPosts picks what the factory posted earlier and is not hidden yet', () => {
+  // Setup
+  const bot = 'github-actions';
+  const reviews = [
+    { id: 'R1', isMinimized: false, author: { login: bot }, body: '### Factory `add-x`: NEEDS HUMAN', comments: { nodes: [{ id: 'C1', isMinimized: false }, { id: 'C2', isMinimized: true }] } },
+    { id: 'R2', isMinimized: true, author: { login: bot }, body: '### Factory `add-x`: COMPLETE', comments: { nodes: [{ id: 'C3', isMinimized: false }] } },
+    { id: 'R3', isMinimized: false, author: { login: 'shodo' }, body: '### Factory `add-x`: mine', comments: { nodes: [{ id: 'C4', isMinimized: false }] } },
+    { id: 'R4', isMinimized: false, author: { login: bot }, body: 'another workflow', comments: { nodes: [] } },
+  ];
+  const comments = [
+    { id: 'I1', isMinimized: false, author: { login: bot }, body: '### Factory `add-x`: FAILED' },
+    { id: 'I2', isMinimized: false, author: { login: 'shodo' }, body: 'looks good' },
+  ];
+  // SUT
+  const ids = factoryPosts({ reviews, comments }, bot);
+  // Assert
+  assert.deepEqual(ids, ['R1', 'C1', 'C3', 'I1']);
 });

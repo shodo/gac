@@ -14,8 +14,10 @@
 //                 review threads), actions: read
 //
 // What it does:
-//   - a run whose rounds all concluded: resolves the threads of the factory's earlier reviews
-//     (they belong to a state of the branch the new review replaces), then posts the review of the
+//   - a run whose rounds all concluded: hides the factory's earlier reviews, their line comments
+//     and its failure comments as outdated, and resolves the threads they started (they belong to
+//     a state of the branch the new review replaces), so that only the new review is in view; then
+//     posts the review of the
 //     last round's state: the verdict and why, a table of the open findings, a comment on the line
 //     of each one (when the line is in the diff and its file has not changed since the round that
 //     found it), what the implementer said when it did not finish, and one line per round;
@@ -199,6 +201,20 @@ export function factoryThreads(threads, bot) {
   return threads.filter((t) => !t.isResolved && t.comments?.nodes?.[0]?.author?.login === bot).map((t) => t.id);
 }
 
+// What the factory posted on the pull request and is not hidden yet: its reviews and their line
+// comments, and its failure comments. Its own by author (the workflow's bot) and by title (every
+// review and failure comment starts with "### Factory `"), so that other bots' comments stay.
+export function factoryPosts({ reviews, comments }, bot) {
+  const ours = (node) => node?.author?.login === bot && String(node.body ?? '').startsWith('### Factory `');
+  const ids = [];
+  for (const review of reviews.filter(ours)) {
+    if (!review.isMinimized) ids.push(review.id);
+    for (const comment of review.comments?.nodes ?? []) if (!comment.isMinimized) ids.push(comment.id);
+  }
+  for (const comment of comments.filter(ours)) if (!comment.isMinimized) ids.push(comment.id);
+  return ids;
+}
+
 // --- I/O ----------------------------------------------------------------------------------------
 
 const API = 'https://api.github.com';
@@ -239,6 +255,27 @@ async function resolveFactoryThreads(repo, pr, token) {
   const ids = factoryThreads(data.repository.pullRequest.reviewThreads.nodes, BOT);
   for (const id of ids) {
     await graphql('mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id } } }', { id }, token);
+  }
+  return ids.length;
+}
+
+// Hides what the factory posted earlier as outdated: the new review replaces it.
+async function hideFactoryPosts(repo, pr, token) {
+  const [owner, name] = repo.split('/');
+  const data = await graphql(
+    `query($owner: String!, $name: String!, $pr: Int!) {
+      repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
+        reviews(first: 100) { nodes { id isMinimized body author { login } comments(first: 100) { nodes { id isMinimized } } } }
+        comments(first: 100) { nodes { id isMinimized body author { login } } }
+      } }
+    }`,
+    { owner, name, pr },
+    token,
+  );
+  const pull = data.repository.pullRequest;
+  const ids = factoryPosts({ reviews: pull.reviews.nodes, comments: pull.comments.nodes }, BOT);
+  for (const id of ids) {
+    await graphql('mutation($id: ID!) { minimizeComment(input: { subjectId: $id, classifier: OUTDATED }) { minimizedComment { isMinimized } } }', { id }, token);
   }
   return ids.length;
 }
@@ -298,6 +335,12 @@ async function main() {
     });
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, foldComments(body, comments));
     // Tidying only: a failure here must not keep the review from being posted.
+    try {
+      const hidden = await hideFactoryPosts(repo, pr, env.TOKEN);
+      console.log(`hid ${hidden} earlier factory review(s) and comment(s) as outdated`);
+    } catch (err) {
+      console.log(`::warning::hiding the earlier factory reviews failed: ${logSafe(err.message)}`);
+    }
     try {
       const resolved = await resolveFactoryThreads(repo, pr, env.TOKEN);
       console.log(`resolved ${resolved} thread(s) of earlier factory reviews`);
