@@ -310,7 +310,15 @@ func TestAttributeValue_NestedRecordIsAccepted(t *testing.T) {
 		t.Fatalf("NewRecordValue: %v", err)
 	}
 	if value.Kind() != domain.KindRecord {
-		t.Errorf("Kind() = %v, want record", value.Kind())
+		t.Fatalf("Kind() = %v, want record", value.Kind())
+	}
+	gotGeo, ok := value.Fields()[mustAttributeName(t, "geo")]
+	if !ok || !gotGeo.Equal(geo) {
+		t.Errorf("geo field = %v, present %v; want %v", gotGeo, ok, geo)
+	}
+	gotZones, ok := value.Fields()[mustAttributeName(t, "zones")]
+	if !ok || !gotZones.Equal(zones) {
+		t.Errorf("zones field = %v, present %v; want %v", gotZones, ok, zones)
 	}
 }
 
@@ -365,8 +373,27 @@ func TestAttributeValue_DeeplyNestedRecordIsAccepted(t *testing.T) {
 	value := nestedRecord(t, 10)
 
 	// Assert
-	if value.Kind() != domain.KindRecord {
-		t.Fatalf("10-level record Kind() = %v, want record", value.Kind())
+	field := mustAttributeName(t, "field")
+	current := value
+	for level := range 10 {
+		if current.Kind() != domain.KindRecord {
+			t.Fatalf("level %d Kind() = %v, want record", level, current.Kind())
+		}
+		fields := current.Fields()
+		if len(fields) != 1 {
+			t.Fatalf("level %d has %d fields, want 1", level, len(fields))
+		}
+		next, ok := fields[field]
+		if !ok {
+			t.Fatalf("level %d is missing field %q", level, field)
+		}
+		current = next
+	}
+	if current.Kind() != domain.KindString {
+		t.Fatalf("leaf Kind() = %v, want string", current.Kind())
+	}
+	if text, ok := current.Text(); !ok || text != "leaf" {
+		t.Errorf("leaf Text() = %q, %v; want \"leaf\", true", text, ok)
 	}
 }
 
