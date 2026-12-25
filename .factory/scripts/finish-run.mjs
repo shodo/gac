@@ -53,10 +53,14 @@ const MAY_FAIL = new Set(['Run the implementer', 'Run the reviewer', 'Run the ve
 const isBlocking = (finding) => finding.severity !== 'minor';
 const usd = (value) => `$${(value ?? 0).toFixed(2)}`;
 
+// Whether the last round leaves the run complete: nothing left, or the implementer had no round
+// left for what is only minor (ifLast, conclude-round.mjs).
+const endsComplete = (state) => state.next === 'complete' || (state.next === 'implement' && state.ifLast === 'complete');
+
 // The outcome of the run: { title, label }.
 export function decideOutcome({ state, failedRound }) {
   if (failedRound || !state) return { title: 'FAILED', label: LABEL_NEEDS_HUMAN };
-  if (state.next === 'complete') return { title: 'COMPLETE', label: LABEL_COMPLETE };
+  if (endsComplete(state)) return { title: 'COMPLETE', label: LABEL_COMPLETE };
   return { title: 'NEEDS HUMAN', label: LABEL_NEEDS_HUMAN };
 }
 
@@ -67,7 +71,10 @@ export function finalReason(state, rounds) {
   const forImplementer = blocking.length - forYou;
   const minor = state.findings.length - blocking.length;
   const minorText = minor > 0 ? ` ${minor} minor finding(s) do not block.` : '';
-  if (state.next === 'complete') return `**Why:** no blocking findings.${minorText}`;
+  if (endsComplete(state)) {
+    const noRound = state.next === 'implement' ? ` The implementer had no round left for them (${state.round} of ${rounds}).` : '';
+    return `**Why:** no blocking findings.${minorText}${noRound}`;
+  }
   const reasons = [];
   const status = state.implementer?.status;
   if (state.implement && status === 'BLOCKED') reasons.push('the implementer is blocked and asks a question (below)');

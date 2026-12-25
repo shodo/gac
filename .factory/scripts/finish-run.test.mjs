@@ -125,3 +125,17 @@ test('factoryThreads picks the open threads the workflow bot started', () => {
   // SUT and Assert
   assert.deepEqual(factoryThreads(threads, 'github-actions'), ['a']);
 });
+
+// The implementer had no round left: minor findings alone do not need a person.
+test('a last round that leaves only minor findings ends the run complete', () => {
+  // Setup
+  const minorLeft = { category: 'test-useless', severity: 'minor', title: 't', requirement: '', problem: 'p', fix: 'f', pass: 'tests', round: 2 };
+  const s = state({ round: 2, next: 'implement', ifLast: 'complete', findings: [minorLeft] });
+  // SUT
+  const outcome = decideOutcome({ state: s });
+  const why = finalReason(s, 2);
+  // Assert
+  assert.equal(outcome.title, 'COMPLETE');
+  assert.match(why, /no blocking findings\. 1 minor finding\(s\) do not block\. The implementer had no round left for them \(2 of 2\)\./);
+  assert.equal(decideOutcome({ state: { ...s, ifLast: 'needs-human' } }).title, 'NEEDS HUMAN');
+});

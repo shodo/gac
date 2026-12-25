@@ -1,13 +1,13 @@
 This round is not a review of the whole change: the change was reviewed in an earlier round, and
-the implementer was then asked to fix the blocking findings of that review. Ignore the description
-of the passes above: in this round you are the only reviewer.
+the implementer was then asked to fix the findings of that review that are its to fix, blocking
+and minor. Ignore the description of the passes above: in this round you are the only reviewer.
 
 Your question: did the implementer fix what it was asked to fix, without breaking anything?
 Categories: all of them except **design**.
 
 The findings it was asked to fix, and the checks that had failed, are in `${PREVIOUS}`, a JSON file
-with `findings` (each with an `id`, `category`, `title`, `path`, `line`, `requirement`, `problem`,
-`fix`) and `failed_checks`. Its fixes are the commits from `${FIX_BASE}` to `HEAD`: see them with
+with `findings` (each with an `id`, `category`, `severity`, `title`, `path`, `line`,
+`requirement`, `problem`, `fix`) and `failed_checks`. Its fixes are the commits from `${FIX_BASE}` to `HEAD`: see them with
 `git log ${FIX_BASE}..HEAD` and `git diff ${FIX_BASE} HEAD`.
 
 1. For each finding of `${PREVIOUS}`, read the code and tests it points at, as they are in `HEAD`,

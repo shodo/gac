@@ -9,7 +9,7 @@
 #
 #   implement     (when the round implements) contents: read, no token in the checkout. Round 1:
 #                 OpenCode with the implementer prompt, on the open tasks. Later rounds: the fix
-#                 prompt, with the blocking findings for the implementer and the failed checks of
+#                 prompt, with the findings for the implementer (minor too) and the failed checks of
 #                 the round before (fix.json from its state). Then checks the work: no protected
 #                 file changed, no API key in the commits, openspec validate --strict, make check,
 #                 the branch-name check, the compile check of the service and adapter tests. Hands
