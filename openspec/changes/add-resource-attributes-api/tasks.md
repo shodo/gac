@@ -57,7 +57,7 @@ this change writes no domain, persistence or migration code. Tests are black-box
 
 ## 4. Final verification
 
-- [ ] 4.1 Run `make check`, `go vet -tags servicetest ./service-tests/... ./internal/.../infra/...`,
+- [x] 4.1 Run `make check`, `go vet -tags servicetest ./service-tests/... ./internal/.../infra/...`,
   then `git fetch` and `make check-branch-name`; all pass. Check that every scenario added or modified in `specs/resource-api/spec.md` has a test named
   after it, and that `go.mod` gained no dependency
 
