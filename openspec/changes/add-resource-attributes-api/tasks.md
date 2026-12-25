@@ -94,7 +94,7 @@ this change writes no domain, persistence or migration code. Tests are black-box
 
 ## 8. Verification after the review
 
-- [ ] 8.1 Run the checks of task 4.1 again; all pass, and every scenario added or modified in
+- [x] 8.1 Run the checks of task 4.1 again; all pass, and every scenario added or modified in
   `specs/resource-api/spec.md` has a test named after it
 
 ## Workflow follow-up
