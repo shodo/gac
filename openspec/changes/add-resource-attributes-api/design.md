@@ -2,13 +2,15 @@
 
 ## Context
 
-- **Prerequisite**: `add-resource-attributes` is merged. It provides, in `internal/authz/domain`,
+- `add-resource-attributes` (merged in #57) provides, in `internal/authz/domain`,
   `AttributeName`, `AttributeValue` with `ParseAttributeValue` and a canonical `MarshalJSON`,
   the `ResourceAttributes` aggregate with `Apply(AttributeChanges)`, `SetAttribute`,
   `RemoveAttribute`, `NewAttributeChanges`, the sentinels `ErrInvalidAttributeName`,
   `ErrInvalidAttributeValue`, the `ResourceAttributesRepository` port
   (`Get`, `Update(ctx, urn, func(*ResourceAttributes) error)`), its PostgreSQL adapter and migration
-  `00003`. This change is implemented only after that one is merged.
+  `00003`. `ParseAttributeValue` rejects a record nested more than `maxRecordDepth` (32) levels,
+  wrapping `ErrInvalidAttributeValue`, and stops reading at the 33rd level, so its own work is
+  bounded whatever the depth of the text.
 - `internal/authz/app` has one use case per operation (`GetResource`, `AddResource`, …), `Error`
   with the kinds `KindInvalidInput`, `KindNotFound`, `KindAlreadyExists`, and the shared message
   constants in `errors.go`.
@@ -123,6 +125,18 @@ func (h *ResourceAttributesHandler) Register(mux *http.ServeMux)
 - Decoding stops at JSON well-formedness: `1.5` or `["a",1]` are valid JSON, reach the use case as
   raw text and come back as `invalid attribute value`. A body that is not JSON at all is the HTTP
   layer's `invalid request body`, as for `POST`.
+- Nesting: `encoding/json` refuses a text nested more than 10000 levels, the patch object included
+  (`Decode` and `Token` both fail with `exceeded max depth`; measured: a member value of 9999
+  levels is read, one of 10000 is not). That failure is a decoding error like any other, so the
+  answer is `400 invalid request body`. Up to that depth the value reaches the use case, and
+  `ParseAttributeValue` rejects any record above 32 levels as `invalid attribute value`. Both
+  answers are `400` and change nothing; only the message depends on the depth. Considered and
+  rejected, to give `invalid attribute value` at any depth: stopping in the handler past 32 levels
+  (the handler would validate a domain rule), a hand-written scanner that cuts each member's bytes
+  without a depth limit (JSON lexing of our own to maintain for inputs only a hostile client
+  sends), or passing the whole body to the use case (Merge Patch, an HTTP format, would enter
+  `app`, against D1). The 10000 levels are `encoding/json`'s, not a constant of gac; the HTTP unit
+  tests pin them on both sides.
 - `json.RawMessage` keeps the bytes as sent, so invalid UTF-8 inside a value reaches
   `ParseAttributeValue`, which rejects it, instead of being silently replaced.
 - `1048576` bytes (1 MiB): the domain has no limit on attributes, so this is an operational bound
@@ -153,7 +167,7 @@ Each scenario at the lowest level that can verify it, named after it:
     another error wrapped, not an `*Error`, naming the URN; success returns the fake's aggregate.
   - `update_resource_attributes_test.go`: nil repository rejected; invalid URN; "Invalid attribute
     name is rejected" (bad name; name twice) and "Invalid attribute value is rejected" (one subtest
-    per value) → `KindInvalidInput` with the spec's message, repository not called, message without
+    per value, a record nested 33 levels included) → `KindInvalidInput` with the spec's message, repository not called, message without
     the received name or value; not found; another error wrapped; "Several attributes change in
     one request" (the callback applies set and remove; the returned aggregate is the result);
     `Remove` ignores `Value`.
@@ -162,7 +176,9 @@ Each scenario at the lowest level that can verify it, named after it:
     path values reach the getter decoded.
   - PATCH translation: members reach the updater in body order with raw values, `null` as
     `Remove`, duplicates kept; "Malformed patch body is rejected" (one subtest per body; updater not
-    called); "Oversized patch body is rejected"; "Patch body at the limit is accepted"; the updater's
+    called); "Body nested too deep is rejected" (updater not called); "Deeply nested record value
+    is an invalid value" (the 9999-level value reaches the updater as raw text, and the updater's
+    `invalid attribute value` error is answered); "Oversized patch body is rejected"; "Patch body at the limit is accepted"; the updater's
     `KindInvalidInput` / `KindNotFound` errors → `400` / `404` with their message, not logged.
   - "Other method on an attributes path is rejected" (each method, exact `Allow`); `GET` and `HEAD`
     reach the getter; "Attribute requests without credentials succeed"; "Database failure is

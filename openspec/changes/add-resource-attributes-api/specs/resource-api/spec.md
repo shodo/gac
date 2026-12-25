@@ -108,17 +108,30 @@ value. No attribute SHALL change, and the body SHALL NOT echo the rejected name 
 
 #### Scenario: Invalid attribute value is rejected
 - **WHEN** a client sends `PATCH /api/v1/resources/acme/document/42/attributes` with a member whose
-  value is `9007199254740992`, `["a",1]`, `["a","a"]` or `{"geo":{"a":1,"a":2}}`
+  value is `9007199254740992`, `["a",1]`, `["a","a"]`, `{"geo":{"a":1,"a":2}}` or a record nested
+  33 levels deep
+- **THEN** gac answers `400` with the body `{"error":"invalid attribute value"}`
+
+#### Scenario: Deeply nested record value is an invalid value
+- **WHEN** a client sends `PATCH /api/v1/resources/acme/document/42/attributes` with a body whose
+  only member's value is a record nested 9999 levels deep, so that the body nests 10000 levels
 - **THEN** gac answers `400` with the body `{"error":"invalid attribute value"}`
 
 ### Requirement: Changing attributes with a malformed body
 gac SHALL answer `PATCH /api/v1/resources/{tenant}/{type}/{id}/attributes` with status `400` and the
-JSON body `{"error":"invalid request body"}` when the body is empty, is not valid JSON, or is not a
-single JSON object. Nothing SHALL change.
+JSON body `{"error":"invalid request body"}` when the body is empty, is not valid JSON, is not a
+single JSON object, or nests objects and arrays more than 10000 levels deep, the patch object
+included. Nothing SHALL change.
 
 #### Scenario: Malformed patch body is rejected
 - **WHEN** a client sends `PATCH /api/v1/resources/acme/document/42/attributes` with an empty body,
   or with the body `{`, `[]`, `null`, `"team"` or `{"team":"A"}{}`
+- **THEN** gac answers `400` with `Content-Type: application/json` and the body
+  `{"error":"invalid request body"}`
+
+#### Scenario: Body nested too deep is rejected
+- **WHEN** a client sends `PATCH /api/v1/resources/acme/document/42/attributes` with a body whose
+  only member's value is a record nested 10000 levels deep, so that the body nests 10001 levels
 - **THEN** gac answers `400` with `Content-Type: application/json` and the body
   `{"error":"invalid request body"}`
 

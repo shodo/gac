@@ -44,7 +44,7 @@ None.
 
 ## Impact
 
-- Prerequisite: `add-resource-attributes` merged (domain types, repository and migration).
+- Builds on `add-resource-attributes` (#57): domain types, repository and migration.
 - New code: `internal/authz/app` (two use cases), `internal/authz/http` (attributes handler, Merge
   Patch decoding), their unit tests, service tests in `service-tests/`.
 - `cmd/gac`: builds the attributes repository, the two use cases and the handler.

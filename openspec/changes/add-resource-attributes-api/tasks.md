@@ -1,19 +1,10 @@
 # Tasks
 
 Requirements are in `specs/resource-api/spec.md`; types, routes, decoding and test placement in
-`design.md` (D1–D5). This change starts only once `add-resource-attributes` is merged (design,
-Context). Tests are black-box (`<package>_test`), named after the spec scenarios, with the
-what-and-why comment and `// Setup`, `// SUT`, `// Assert` sections. Commit once per group, when
-`make check` passes.
-
-## 0. Prerequisite
-
-- [ ] 0.1 Check that `add-resource-attributes` is merged into this branch:
-  `migrations/00003_create_resource_attributes.sql` exists,
-  `openspec/specs/resource-attributes/spec.md` exists, and
-  `go doc ./internal/authz/domain ResourceAttributesRepository` succeeds. If any check fails, stop
-  and report it: do not write domain, persistence or migration code in this change. This task
-  changes no file and needs no commit
+`design.md` (D1–D5); the domain types come from `add-resource-attributes` (design, Context) and
+this change writes no domain, persistence or migration code. Tests are black-box
+(`<package>_test`), named after the spec scenarios, with the what-and-why comment and `// Setup`,
+`// SUT`, `// Assert` sections. Commit once per group, when `make check` passes.
 
 ## 1. Use cases
 
@@ -45,8 +36,9 @@ what-and-why comment and `// Setup`, `// SUT`, `// Assert` sections. Commit once
   check` passes
 - [ ] 2.3 Add the `PATCH` route with the Merge Patch decoding of design D3; verify with unit tests
   for members reaching the updater in body order with raw values, `null` as `Remove`, duplicates
-  kept, "Malformed patch body is rejected" (one subtest per body; updater not called), "Oversized
-  patch body is rejected", "Patch body at the limit is accepted", the updater's errors mapped to
+  kept, "Malformed patch body is rejected" (one subtest per body; updater not called), "Body nested
+  too deep is rejected" (updater not called), "Deeply nested record value is an invalid value"
+  (design D3, Nesting), "Oversized patch body is rejected", "Patch body at the limit is accepted", the updater's errors mapped to
   `400` / `404` with their message and not logged, "Attribute requests without credentials
   succeed", and "Database failure is reported as an internal error" for `PATCH`; `make check`
   passes
@@ -58,15 +50,15 @@ what-and-why comment and `// Setup`, `// SUT`, `// Assert` sections. Commit once
   database-failure service test; `go vet -tags servicetest ./service-tests/...
   ./internal/authz/infra/...` passes
 - [ ] 3.2 Add an "Attributes" part to the "Resource endpoints" section of `README.md`: both routes,
-  the value kinds and their JSON form, name rules, no limit on attributes but a 1 MiB patch body,
+  the value kinds and their JSON form, name rules, records nested at most 32 levels, no limit on attributes but a 1 MiB patch body,
   Merge Patch with `null` to remove, atomicity, and
   the error bodies with their status codes; verify that the documented examples match the service
   tests' expectations
 
 ## 4. Final verification
 
-- [ ] 4.1 Run `make check`, `make service-test`, then `git fetch` and `make check-branch-name`; all
-  pass. Check that every scenario added or modified in `specs/resource-api/spec.md` has a test named
+- [ ] 4.1 Run `make check`, `go vet -tags servicetest ./service-tests/... ./internal/.../infra/...`,
+  then `git fetch` and `make check-branch-name`; all pass. Check that every scenario added or modified in `specs/resource-api/spec.md` has a test named
   after it, and that `go.mod` gained no dependency
 
 ## Workflow follow-up
