@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -34,6 +35,8 @@ const (
 	gettingAttributesErrorFormat  = "getting attributes of %s: %w"
 	updatingAttributesErrorFormat = "updating attributes of %s: %w"
 	storedAttributeInvalidFormat  = "stored attribute is invalid: %v"
+
+	rollbackTimeout = 5 * time.Second
 )
 
 // ResourceAttributesRepository stores the attributes of resources in PostgreSQL.
@@ -107,7 +110,11 @@ func (r *ResourceAttributesRepository) Update(ctx context.Context, urn domain.Re
 	if err != nil {
 		return fmt.Errorf(updatingAttributesErrorFormat, urn, fmt.Errorf("beginning transaction: %w", err))
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() {
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
+		_ = tx.Rollback(rollbackCtx)
+	}()
 
 	var resourceID pgtype.UUID
 	err = tx.QueryRow(ctx, lockResourceSQL, urn.Tenant(), urn.Type(), urn.ID()).Scan(&resourceID)
