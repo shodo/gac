@@ -262,7 +262,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
+      # write only to resolve the threads of earlier reviews: with pull-requests: write alone the
+      # resolveReviewThread mutation was refused (Resource not accessible by integration). The job
+      # runs no code of the branch and its checkout keeps no credentials.
+      contents: write
       # The jobs of the run, to name the one that failed.
       actions: read
       # The review, its threads and the labels, with GITHUB_TOKEN: GitHub starts no workflow for

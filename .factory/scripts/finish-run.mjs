@@ -10,7 +10,8 @@
 //   FAILED_ROUND  the first round that failed, or empty
 //   STATE_DIR     the last round's state (state.json), when LAST_ROUND is not 0
 //   SECRET        the model API key, only to check that no text shown contains it
-//   TOKEN         the workflow's GITHUB_TOKEN: pull-requests: write, actions: read
+//   TOKEN         the workflow's GITHUB_TOKEN: pull-requests: write, contents: write (to resolve
+//                 review threads), actions: read
 //
 // What it does:
 //   - a run whose rounds all concluded: resolves the threads of the factory's earlier reviews
