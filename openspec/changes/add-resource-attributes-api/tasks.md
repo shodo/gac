@@ -22,10 +22,10 @@ this change writes no domain, persistence or migration code. Tests are black-box
 
 ## 2. HTTP endpoints
 
-- [ ] 2.1 Move `writeJSON`, `writeError`, `writeDecodeError` and `methodNotAllowed` out of
+- [x] 2.1 Move `writeJSON`, `writeError`, `writeDecodeError` and `methodNotAllowed` out of
   `ResourceHandler` into package-level functions taking the logger (design D2), with no change of
   behaviour; the existing tests in `resource_handler_test.go` pass unchanged; `make check` passes
-- [ ] 2.2 Add `internal/authz/http/resource_attributes_handler.go` with `ResourceAttributesHandler`,
+- [x] 2.2 Add `internal/authz/http/resource_attributes_handler.go` with `ResourceAttributesHandler`,
   `NewResourceAttributesHandler`, `Register`, the `GET` route, the attributes body and the `405`
   fallback with `attributesPathMethods` (design D2), and wire the attributes repository, both use
   cases and the handler in `cmd/gac` (design D4); verify with `httptest` unit tests for "Attributes
@@ -34,7 +34,7 @@ this change writes no domain, persistence or migration code. Tests are black-box
   attributes path is rejected", `GET` and `HEAD` reaching the getter, the `…/attributes/extra` path
   reaching the catch-all, and "Database failure is reported as an internal error" for `GET`; `make
   check` passes
-- [ ] 2.3 Add the `PATCH` route with the Merge Patch decoding of design D3; verify with unit tests
+- [x] 2.3 Add the `PATCH` route with the Merge Patch decoding of design D3; verify with unit tests
   for members reaching the updater in body order with raw values, `null` as `Remove`, duplicates
   kept, "Malformed patch body is rejected" (one subtest per body; updater not called), "Body nested
   too deep is rejected" (updater not called), "Deeply nested record value is an invalid value"
