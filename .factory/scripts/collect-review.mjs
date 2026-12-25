@@ -1,4 +1,4 @@
-// Collects the reviewer's run for the publish job of factory-review.yml.
+// Collects the reviewer's run for the conclude job of factory-round.yml.
 //
 // Usage: SECRET=<key> CHANGE=<name> MODEL=<id> \
 //          node collect-review.mjs <events.jsonl> <checks-dir> <keep-file> <out-dir>
@@ -8,17 +8,17 @@
 //                   and their results as exit codes
 //   <keep-file>     the long words of the branch's tracked files, one per line: redact() leaves
 //                   them in the text
-//   <out-dir>       gets review.json, uploaded for the publish job
+//   <out-dir>       gets review.json, uploaded for the verify and conclude jobs
 //
 // Writes the job summary (tools, tokens, cost, time) like the implementer's, and review.json:
 // the reviewer's final message, the step count, the cost and the checks' exit codes and log tails.
-// The final message is not parsed here: the publish job, which runs no code of the branch, parses
+// The final message is not parsed here: the conclude job, which runs no code of the branch, parses
 // and validates it. Like the implementer's report, every text that reaches review.json is
 // redacted, and the agent's message is left out whole when it contains the key: the artifact of a
 // public repository can be downloaded by any signed-in user.
 //
 // Runs in the review job, after the agent. The logs were written by the branch's code and the
-// message by the agent: the publish job redacts and validates them again.
+// message by the agent: the conclude and finish jobs validate and redact them again.
 
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';

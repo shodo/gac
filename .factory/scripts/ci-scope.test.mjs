@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decideScope } from './ci-scope.mjs';
 
-const SCRIPT = ['.factory/scripts/report-outcome.mjs'];
+const SCRIPT = ['.factory/scripts/finish-run.mjs'];
 const CODE = ['internal/authz/app/get_resource.go'];
 
 // After a merge, main gets every check: it is where a broken main shows up.

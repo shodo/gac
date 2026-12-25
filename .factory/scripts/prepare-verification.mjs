@@ -1,25 +1,29 @@
-// Writes the merged findings of the review passes for the verification agent of factory-review.yml.
+// Writes the merged findings of the review passes for the verification agent of factory-round.yml.
 //
-// Usage: node prepare-verification.mjs <review-dir> <findings.json>
-//   <review-dir>    reviewer-report-<pass>/review.json for each pass
-//   <findings.json> gets the findings, numbered from 1 in the order publish-review.mjs merges them,
+// Usage: node prepare-verification.mjs <review-dir> <findings.json>, with
+//   REVIEW_PASSES   the passes that ran, a JSON list
+//   REVIEW_PREFIX   the start of the artifact names of the passes' reviews, for example
+//                   reviewer-r1- (default reviewer-report-)
+//   <review-dir>    <prefix><pass>/review.json for each pass
+//   <findings.json> gets the findings, numbered from 1 in the order conclude-round.mjs merges them,
 //                   which is how the verdicts refer to them
 // Writes count=<n> to GITHUB_OUTPUT: with no finding, the workflow runs no agent.
 //
 // Runs in the verify job, which runs no code of the branch. The passes' messages are parsed and
-// validated exactly as publish-review.mjs does (same functions), so the numbering matches. The
+// validated exactly as conclude-round.mjs does (same functions), so the numbering matches. The
 // file stays on the runner: the agent reads it, it is never uploaded or printed.
 
 import { readFileSync, writeFileSync, appendFileSync, existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { logError } from './lib/log.mjs';
-import { parsePasses, mergeFindings } from './publish-review.mjs';
+import { parsePasses, mergeFindings } from './lib/review.mjs';
 import { knownPasses } from './lib/review-passes.mjs';
 
-export function readPassReviews(dir, passes) {
+// Each pass's review.json, by pass name; a missing or unreadable file is a pass without result.
+export function readPassReviews(dir, passes, prefix = 'reviewer-report-') {
   const reviews = {};
   for (const pass of knownPasses(passes)) {
-    const file = `${dir}/reviewer-report-${pass}/review.json`;
+    const file = `${dir}/${prefix}${pass}/review.json`;
     try {
       const review = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
       if (review !== null && typeof review === 'object' && !Array.isArray(review)) reviews[pass] = review;
@@ -41,14 +45,14 @@ function main() {
     logError('usage: prepare-verification.mjs <review-dir> <findings.json>');
     process.exit(2);
   }
-  // The passes the setup job chose (REVIEW_PASSES, a JSON list), as publish-review.mjs reads them.
+  // The passes the round chose (REVIEW_PASSES, a JSON list), as conclude-round.mjs reads them.
   let passes = [];
   try {
     passes = knownPasses(JSON.parse(process.env.REVIEW_PASSES ?? '[]'));
   } catch {
     passes = [];
   }
-  const findings = numberedFindings(readPassReviews(dir, passes), passes);
+  const findings = numberedFindings(readPassReviews(dir, passes, process.env.REVIEW_PREFIX || undefined), passes);
   writeFileSync(out, `${JSON.stringify(findings, null, 2)}\n`);
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `count=${findings.length}\n`);
   console.log(`${findings.length} findings to verify`);

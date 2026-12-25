@@ -1,55 +1,42 @@
-// Publishes the reviewer's review on the change's pull request, for factory-review.yml.
+// The review of one change, as data: the passes' messages parsed and validated, their findings
+// merged and verified, the verdict, and the pieces of markdown the final review is made of. For
+// conclude-round.mjs (the outcome of one round), finish-run.mjs (the review posted at the end of a
+// run) and prepare-verification.mjs (the findings the verifier checks).
 //
-// Usage: node publish-review.mjs, from the root of a fresh checkout of the reviewed commit, with:
-//   REVIEW_PASSES the passes that ran, a JSON list chosen by review-passes.mjs
-//   REVIEW_DIR  the review artifacts: reviewer-report-<pass>/review.json for each pass that ran,
-//               from collect-review.mjs
-//   PR          the pull request number
-//   COMMIT      the commit the reviewer reviewed (the pull request's head when the run started)
-//   BASE        where the branch left main (git merge-base), for the diff
-//   MAKE_CHECK_OUTCOME, SERVICE_TEST_OUTCOME  the results GitHub recorded for the two check jobs
-//               (success, failure, ...): what counts, not the exit codes in review.json, which
-//               come from a file of the review job
-//   CHANGE, MODEL, SECRET (the model API key, only to check that no text contains it)
-//   WRITE_TOKEN a token with pull-requests: write (the workflow's GITHUB_TOKEN)
-//
-// Runs in the publish job, which runs no code of the branch. review.json comes from the review
-// job, where the agent ran, and holds the checks' logs, written by the branch's code: everything
-// in it is untrusted. The agent's message
-// is parsed and validated here (parseReview): an unknown category, a path outside the repository
-// or a line that is not a number drops the finding. Agent text is redacted again, with the long
-// words of this checkout kept, and shown only inside code blocks, where GitHub renders no
-// @mention, link or HTML. Nothing the agent wrote is printed to the log.
+// Everything here comes from the agents or from the checks' logs, which the branch's code wrote:
+// it is untrusted. The agent's message is parsed and validated (parseReview): an unknown category,
+// a path outside the repository or a line that is not a number drops the finding. Agent text is
+// shown only inside code blocks or code spans, redacted, where GitHub renders no @mention, link or
+// HTML.
 //
 // The review runs as focused passes (PASSES), each its own agent; their findings are merged into
-// one review, marked with their pass. For now the review is a dry run: it is always posted as a
-// COMMENT review, whatever the verdict, and no label changes. A failed check makes the verdict request_changes whatever the agent says.
-// Findings on a line of the diff become comments on that line; the others go in the review body.
+// one list, each marked with its pass, then checked by the verifier. A failed check makes the
+// verdict request_changes whatever the agents say.
 
-import { readFileSync, appendFileSync, existsSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
-import { git, nulList } from './lib/git.mjs';
-import { logError } from './lib/log.mjs';
-import { containsKey, redact, fence, wrap } from './lib/text.mjs';
-import { PASSES, PASS_TITLES, isTestFile, layerOf, knownPasses } from './lib/review-passes.mjs';
-import { publicTokens } from './lib/public-tokens.mjs';
+import { containsKey, redact, fence, wrap } from './text.mjs';
+import { PASSES, PASS_TITLES, isTestFile, layerOf, knownPasses } from './review-passes.mjs';
 
 export const CATEGORIES = ['spec', 'bug', 'design', 'test-missing', 'test-unclear', 'test-useless', 'scope', 'check'];
 // Findings the implementer cannot act on: defects of the specs or the design, which it may not
 // change. They are marked for a person.
 const FOR_A_PERSON = new Set(['design']);
+
+// Whether a person, not the implementer, acts on a finding.
+export function isForAPerson(finding) {
+  return FOR_A_PERSON.has(finding.category);
+}
 const VERDICTS = ['approve', 'request_changes'];
 export const SEVERITIES = ['blocking', 'minor'];
 export const OUTCOMES = ['confirmed', 'reframed', 'rejected', 'duplicate'];
 const MAX_FINDINGS = 30;
 const MAX_EXAMINED = 500;
-const MAX_UNEXAMINED_SHOWN = 30;
 const MAX_FIELD_CHARS = 2000;
 const MAX_TITLE_CHARS = 120;
 const MAX_PATH_CHARS = 300;
 const MAX_BODY_CHARS = 60000;
 const LEFT_OUT = '[left out: it contained the API key]';
-const CHECK_TITLES = { 'make-check': 'make check', 'service-test': 'make service-test' };
+export { CHECK_TITLES, FOR_A_PERSON };
+const CHECK_TITLES = Object.freeze({ 'make-check': 'make check', 'service-test': 'make service-test' });
 
 // The JSON object of the agent's final message: the last ```json block, or the whole message when
 // it is a bare object. { review } or { error }.
@@ -195,11 +182,12 @@ export function applyOutcomes(checks, outcomes) {
 export { PASSES, isTestFile };
 
 // The files a pass must read in full: the production files of its layer for a layer pass, the test
-// files for the tests pass. null for the passes that read what they need (specs, concurrency).
+// files for the tests pass. null for the passes that read what they need (specs, concurrency,
+// fixes).
 export function filesForPass(pass, changedFiles) {
   const files = filesToRead(changedFiles);
   if (pass === 'tests') return files.filter(isTestFile);
-  if (['spec', 'concurrency'].includes(pass)) return null;
+  if (['spec', 'concurrency', 'fixes'].includes(pass)) return null;
   return files.filter((path) => layerOf(path) === pass);
 }
 
@@ -353,7 +341,7 @@ function cell(text) {
 
 // Every finding in one table, in the order of sortFindings, whether or not it has a line comment:
 // the details stay in the comment (or below, for a finding not on a diff line).
-function findingsTable(findings, safe) {
+export function findingsTable(findings, safe) {
   if (findings.length === 0) return [];
   const rows = findings.map((f) => {
     const where = f.path ? cell(`${f.path}${f.line ? `:${f.line}` : ''}`) : '';
@@ -365,41 +353,43 @@ function findingsTable(findings, safe) {
   return ['| # | Severity | For | Category | Where | Problem |', '|---|---|---|---|---|---|', ...rows, ''];
 }
 
-// The one-line reason for the verdict, shown under the title.
-export function verdictReason({ verdict, failed, findings, parsedList }) {
-  const minor = findings.filter((f) => f.severity === 'minor').length;
-  const minorText = minor > 0 ? ` ${minor} minor finding(s) do not block.` : '';
-  const reasons = [];
-  if (failed.length > 0) reasons.push(`${failed.map((c) => `\`${CHECK_TITLES[c.name]}\``).join(' and ')} failed`);
-  const blocking = findings.filter((f) => f.severity !== 'minor');
-  if (blocking.length > 0) {
-    const person = blocking.filter((f) => FOR_A_PERSON.has(f.category)).length;
-    reasons.push(`${blocking.length} blocking finding(s) (${person} for you, ${blocking.length - person} for the implementer)`);
-  }
-  const unexplained = parsedList.filter((p) => !p.error && (p.dropped > 0 || (p.verdict === 'request_changes' && p.findings.length === 0))).length;
-  if (unexplained > 0) reasons.push(`${unexplained} pass(es) asked for changes with findings that could not be read`);
-  if (verdict === 'request_changes') return `**Why:** ${reasons.join('; ') || 'changes requested'}.${minorText}`;
-  if (verdict === 'approve') return `**Why:** no blocking findings.${minorText}`;
-  const missing = parsedList.filter((p) => p.error).length;
-  return `**Why:** ${missing} pass(es) left no usable result, and nothing else asks for changes.${minorText}`;
-}
-
 // A rejected finding, for the collapsed section of the review: what the pass said and why the
 // verification rejected it. Agent text only inside the code block.
-function renderRejected(finding, safe) {
+export function renderRejected(finding, safe) {
   const lines = [];
   if (finding.path) lines.push(`Where: ${finding.path}${finding.line ? `:${finding.line}` : ''}`);
   lines.push(`Problem: ${finding.problem}`, `Rejected because: ${finding.reason || '(no reason given)'}`);
   if (finding.evidence) lines.push(`Evidence: ${finding.evidence}`);
   return `**${finding.category}** · ${PASS_TITLES[finding.pass]} pass\n\n${fence(wrap(safe(lines.join('\n'))))}`;
 }
-const money = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 
-// The review to post, from the review.json of each pass (`reviews`, by pass name; a pass with no
-// file is missing): { body, comments, verdict }.
-export function buildReview({ reviews, passes, verification, outcomes, commentable, changedFiles = [...commentable.keys()], key = '', keep = new Set(), change, model, runUrl }) {
-  const safe = (text) => (containsKey(text, key) ? LEFT_OUT : redact(text, keep));
-  // The passes that ran; with none given, a review that can never approve.
+const money = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+const count = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
+
+// Agent text made safe to show: left out when it holds the key, otherwise redacted, with the
+// public words of the repository (`keep`) left alone.
+export function safeText(key, keep) {
+  return (text) => (containsKey(text, key) ? LEFT_OUT : redact(text, keep));
+}
+
+// A review body within GitHub's limit.
+export function limitBody(body) {
+  return body.length > MAX_BODY_CHARS ? `${body.slice(0, MAX_BODY_CHARS)}\n\n[... cut ...]` : body;
+}
+
+// The outcome of one round's review, from the review.json of each pass (`reviews`, by pass name; a
+// pass with no file is missing), the verifier's (`verification`) and the results GitHub recorded
+// for the check jobs (`outcomes`):
+//   verdict      approve, request_changes, or null when some pass gave no usable result
+//   findings     the findings left after verification, in merge order
+//   rejected     the findings the verifier rejected, with its reason and evidence
+//   duplicates   how many findings were merged into another
+//   failed       the checks that did not pass, with the end of their log
+//   unexplained  the passes that asked for changes with findings that could not be read
+//   missing      the passes that gave no usable result
+//   passes       per pass: steps, cost, number of findings, files of its own it did not read
+//   verification steps, cost and the error when its message could not be read
+export function concludeReview({ reviews, passes, verification, outcomes, changedFiles = [] }) {
   const ran = knownPasses(passes);
   const parsedByPass = parsePasses(reviews, ran);
   // Every pass carries the same check logs: for each check, the first pass that has a log for it.
@@ -414,95 +404,38 @@ export function buildReview({ reviews, passes, verification, outcomes, commentab
   const checks = applyOutcomes(logs, outcomes);
   const failed = failedChecks(checks);
   const merged = mergeFindings(parsedByPass);
-  // The verification pass, when it ran: its verdicts refer to the merged findings by position.
+  // The verifier's verdicts refer to the merged findings by position.
   const checked = verification ? parseVerdicts(typeof verification.message === 'string' ? verification.message : '', merged.length) : null;
   const { kept, rejected, duplicates } = applyVerdicts(merged, checked?.verdicts);
-  const findings = sortFindings(kept);
-  const verdict = decideVerdict(ran.map((pass) => parsedByPass[pass]), failed, findings);
-
-  const comments = [];
-  const elsewhere = [];
-  for (const finding of findings) {
-    if (finding.path && finding.line && commentable.get(finding.path)?.has(finding.line)) {
-      comments.push({ path: finding.path, line: finding.line, side: 'RIGHT', body: renderFinding(finding, safe, false) });
-    } else {
-      elsewhere.push(renderFinding(finding, safe, true));
-    }
-  }
-
-  let totalSteps = 0;
-  let totalCost = 0;
-  const passRows = [];
-  const missingByPass = {};
-  for (const pass of ran) {
-    const review = reviews[pass] ?? {};
+  const parsedList = ran.map((pass) => parsedByPass[pass]);
+  const verdict = decideVerdict(parsedList, failed, kept);
+  const passRows = ran.map((pass) => {
     const parsed = parsedByPass[pass];
-    const steps = Number.isInteger(review.steps) ? review.steps : null;
-    const cost = money(review.cost_usd);
-    totalSteps += steps ?? 0;
-    totalCost += cost ?? 0;
     const toRead = filesForPass(pass, changedFiles);
-    let coverage = '-';
-    if (toRead && !parsed.error) {
-      const read = new Set(parsed.examined);
-      missingByPass[pass] = toRead.filter((path) => !read.has(path));
-      coverage = `${toRead.length - missingByPass[pass].length} of ${toRead.length}`;
-    }
-    const found = parsed.error ? 'no result' : String(parsed.findings.length);
-    passRows.push(`| ${PASS_TITLES[pass]} | ${steps ?? '-'} | ${cost === null ? '-' : `$${cost.toFixed(4)}`} | ${found} | ${coverage} |`);
-  }
-
-  const checkLines = checks.map((c) => `- \`${CHECK_TITLES[c.name]}\`: ${c.exit === 0 ? 'passed' : Number.isInteger(c.exit) ? `failed (exit ${c.exit})` : 'did not run'}`);
-  const parts = [
-    `### Factory review \`${change}\`: ${verdict ? VERDICT_TITLES[verdict] : 'INCOMPLETE'}`,
-    '',
-    verdictReason({ verdict, failed, findings, parsedList: ran.map((pass) => parsedByPass[pass]) }),
-    '',
-    ...findingsTable(findings, safe),
-    'Dry run: posted as a comment, no label changes.',
-    '',
-    `Run [${runUrl.split('/').pop()}](${runUrl}), model \`${String(model).replace(/[`\r\n|]/g, '')}\`, ${findings.length} finding(s) (${comments.length} on diff lines).`,
-    '',
-    ...checkLines,
-    '',
-    '| Pass | Agent steps | Cost | Findings | Files read in full |',
-    '|---|---|---|---|---|',
-    ...passRows,
-    ...(verification ? [`| verification | ${Number.isInteger(verification.steps) ? verification.steps : '-'} | ${money(verification.cost_usd) === null ? '-' : `$${money(verification.cost_usd).toFixed(4)}`} | ${checked.error ? 'no result' : `${rejected.length} rejected`} | |`] : []),
-    `| **total** | ${totalSteps + (Number.isInteger(verification?.steps) ? verification.steps : 0)} | $${(totalCost + (money(verification?.cost_usd) ?? 0)).toFixed(4)} | ${findings.length} | |`,
-    '',
-    verification
-      ? (checked.error ? `Verification gave no usable result (${checked.error}): the findings below are not verified.` : `Verification: ${findings.filter((f) => f.verified === 'confirmed').length} confirmed, ${findings.filter((f) => f.verified === 'reframed').length} reframed, ${rejected.length} rejected, ${duplicates} merged as duplicates, ${findings.filter((f) => !f.verified).length} without a verdict. ${findings.filter((f) => f.severity === 'minor').length} of the findings left are minor.`)
-      : 'Not verified.',
-    '',
-  ];
-  for (const pass of ran) {
-    const parsed = parsedByPass[pass];
-    parts.push(`**${PASS_TITLES[pass]}**`, '');
-    if (parsed.error) {
-      parts.push(`No usable result: ${parsed.error}. See the run's job summary.`, '');
-      continue;
-    }
-    parts.push(fence(wrap(safe(parsed.summary || '(no summary)'))), '');
-    if (parsed.dropped > 0) parts.push(`${parsed.dropped} malformed finding(s) left out.`, '');
-    const missing = missingByPass[pass] ?? [];
-    if (missing.length > 0) {
-      // Paths of the diff, from git: inside a code block all the same, like any text in this review.
-      const shown = missing.slice(0, MAX_UNEXAMINED_SHOWN).join('\n');
-      const more = missing.length > MAX_UNEXAMINED_SHOWN ? `\n... and ${missing.length - MAX_UNEXAMINED_SHOWN} more` : '';
-      parts.push('Files of the diff this pass did not read in full:', '', fence(`${shown}${more}`), '');
-    }
-  }
-  for (const check of failed) {
-    parts.push(`**\`${CHECK_TITLES[check.name]}\` failed**: the end of its log`, '', fence(safe(check.log || '(no output)')), '');
-  }
-  if (elsewhere.length > 0) parts.push('**Findings not on a line of the diff**', '', ...elsewhere.flatMap((f) => [f, '']));
-  if (rejected.length > 0) {
-    parts.push('<details><summary>Findings rejected by verification</summary>', '', ...rejected.flatMap((f) => [renderRejected(f, safe), '']), '</details>', '');
-  }
-  let body = parts.join('\n');
-  if (body.length > MAX_BODY_CHARS) body = `${body.slice(0, MAX_BODY_CHARS)}\n\n[... cut ...]`;
-  return { body, comments, verdict };
+    return {
+      pass,
+      steps: count(reviews[pass]?.steps),
+      cost: money(reviews[pass]?.cost_usd),
+      findings: parsed.error ? null : parsed.findings.length,
+      error: parsed.error ?? null,
+      summary: parsed.error ? '' : parsed.summary,
+      unread: toRead && !parsed.error ? unexamined(toRead, parsed.examined) : [],
+    };
+  });
+  return {
+    verdict,
+    checks,
+    findings: kept,
+    rejected,
+    duplicates,
+    failed,
+    unexplained: parsedList.filter((p) => !p.error && (p.dropped > 0 || (p.verdict === 'request_changes' && p.findings.length === 0))).length,
+    missing: parsedList.filter((p) => p.error).length,
+    passes: passRows,
+    verification: verification
+      ? { steps: count(verification.steps), cost: money(verification.cost_usd), error: checked?.error ?? null }
+      : null,
+  };
 }
 
 // The comments folded into the body, for when GitHub refuses one of them.
@@ -510,91 +443,4 @@ export function foldComments(body, comments) {
   if (comments.length === 0) return body;
   const folded = comments.map((c) => `\`${c.path}:${c.line}\`\n\n${c.body}`);
   return `${body}\n**Findings on lines of the diff**\n\n${folded.join('\n\n')}\n`;
-}
-
-// --- I/O ----------------------------------------------------------------------------------------
-
-const API = 'https://api.github.com';
-
-async function github(path, token, init = {}) {
-  const res = await fetch(`${API}${path}`, {
-    ...init,
-    headers: {
-      Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${token}`,
-      'X-GitHub-Api-Version': '2022-11-28',
-      ...(init.headers ?? {}),
-    },
-  });
-  if (!res.ok) throw new Error(`GitHub API ${init.method ?? 'GET'} ${path}: HTTP ${res.status}`);
-  return res.json();
-}
-
-async function main() {
-  const env = process.env;
-  // One directory per pass, named after its artifact (reviewer-report-<pass>). The workflow posts
-  // only when every pass succeeded; a missing or unreadable file still counts as a pass without
-  // result, so that the review can never read as an approval.
-  // The passes the setup job chose (REVIEW_PASSES, a JSON list); only known names are kept.
-  let passes = [];
-  try {
-    passes = knownPasses(JSON.parse(env.REVIEW_PASSES ?? '[]'));
-  } catch {
-    passes = [];
-  }
-  const reviews = {};
-  for (const pass of passes) {
-    const file = `${env.REVIEW_DIR}/reviewer-report-${pass}/review.json`;
-    try {
-      const review = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
-      if (review !== null && typeof review === 'object' && !Array.isArray(review)) reviews[pass] = review;
-    } catch {
-      // unreadable: a pass without result
-    }
-  }
-  // The verification pass (verifier-report/review.json); the workflow posts only when it succeeded.
-  let verification;
-  try {
-    const file = `${env.REVIEW_DIR}/verifier-report/review.json`;
-    const value = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
-    if (value !== null && typeof value === 'object' && !Array.isArray(value)) verification = value;
-  } catch {
-    verification = undefined;
-  }
-  const diff = git(['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', env.BASE, env.COMMIT]);
-  // NUL-separated, so that no name is quoted or split; added and modified files, renames as
-  // their new name, deletions left out.
-  const changedFiles = nulList(git(['diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', env.BASE, env.COMMIT]));
-  const { body, comments, verdict } = buildReview({
-    reviews,
-    passes,
-    verification: verification ?? { message: '' },
-    outcomes: { 'make-check': env.MAKE_CHECK_OUTCOME, 'service-test': env.SERVICE_TEST_OUTCOME },
-    commentable: commentableLines(diff),
-    changedFiles,
-    key: env.SECRET ?? '',
-    keep: new Set([env.CHANGE, ...publicTokens()]),
-    change: env.CHANGE,
-    model: env.MODEL ?? '',
-    runUrl: `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`,
-  });
-  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, foldComments(body, comments));
-
-  const path = `/repos/${env.GITHUB_REPOSITORY}/pulls/${env.PR}/reviews`;
-  const post = (payload) => github(path, env.WRITE_TOKEN, { method: 'POST', body: JSON.stringify({ commit_id: env.COMMIT, event: 'COMMENT', ...payload }) });
-  try {
-    await post({ body, comments });
-  } catch (err) {
-    if (comments.length === 0) throw err;
-    console.log(`::warning::posting the line comments failed (${err.message}): posting them in the review body`);
-    await post({ body: foldComments(body, comments) });
-  }
-  console.log(`posted the review on pull request #${env.PR}: verdict ${verdict ?? 'none'}, ${comments.length} line comment(s)`);
-}
-
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  main().catch((err) => {
-    logError(`publishing the review failed: ${err.message}`);
-    process.exit(1);
-  });
 }

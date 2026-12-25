@@ -23,10 +23,10 @@ is everything from `${BASE}` (where the branch left `main`) to `HEAD`: see it wi
 
 ## Your pass
 
-The review is split into four passes, each made by its own reviewer at the same time: specs and
-design, code, concurrency and data integrity, tests. Yours is the **${PASS_TITLE}** pass. The
-other reviewers cover the rest: report only the findings of your pass, but go through it in full
-and do not stop at the first finding. A review that reports one problem and misses the others
+The review is split into focused passes, each made by its own reviewer at the same time: specs and
+design, concurrency and data integrity, tests, and one pass for each layer of code the change
+touches. Yours is the **${PASS_TITLE}** pass. The other reviewers cover the rest: report only the
+findings of your pass, but go through it in full and do not stop at the first finding. A review that reports one problem and misses the others
 costs a round for each of them. There is no limit on the number of findings.
 
 ${FOCUS}
