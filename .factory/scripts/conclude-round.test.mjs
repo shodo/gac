@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { decideNext, nextPasses, carriedFindings, concludeRound, fixInput } from './conclude-round.mjs';
+import { decideNext, nextPasses, carriedFindings, fixBase, concludeRound, fixInput } from './conclude-round.mjs';
 import { parseStatus, countOpenTasks, readAgentReport } from './lib/implementer.mjs';
 
 const C1 = '1'.repeat(40);
@@ -101,10 +101,29 @@ test('carriedFindings drops the findings of a pass that ran again and keeps thos
   const rerun = carriedFindings(previous, ['concurrency', 'fixes'], []);
   const fixesUnusable = carriedFindings(previous, ['fixes'], [{ pass: 'fixes', reason: 'the pass left no result' }]);
   const reviewOnly = carriedFindings(previous, ['concurrency'], []);
+  const rerunUnusable = carriedFindings(previous, ['concurrency', 'fixes'], [NO_JSON]);
   // Assert
   assert.deepEqual(rerun.map((f) => f.problem), ['b']);
   assert.deepEqual(fixesUnusable.map((f) => f.problem), ['a', 'b', 'c', 'd']);
   assert.deepEqual(reviewOnly.map((f) => f.problem), ['a', 'b']);
+  // A pass that ran again without a usable result reported nothing anew: its findings stay, but
+  // for the blocking ones of the implementer, which the usable fixes pass checked.
+  assert.deepEqual(rerunUnusable.map((f) => f.problem), ['b', 'c']);
+});
+
+// The next fixes pass must see in its diff every change of the implementer that no usable pass
+// has looked at.
+test('fixBase moves to the round\'s commit only after a usable review of the work', () => {
+  // Setup
+  const C3 = '3'.repeat(40);
+  const previous = { commit: C2, fixBase: C1 };
+  const unusable = [{ pass: 'fixes', reason: 'the final message holds no valid JSON' }];
+  // SUT and Assert
+  assert.equal(fixBase({ round: 1, commit: C1, previous: null, ran: ['spec'], incomplete: [] }), C1);
+  assert.equal(fixBase({ round: 3, commit: C3, previous, ran: ['fixes'], incomplete: [] }), C3);
+  assert.equal(fixBase({ round: 3, commit: C3, previous, ran: ['fixes'], incomplete: unusable }), C1);
+  assert.equal(fixBase({ round: 3, commit: C3, previous: { commit: C2 }, ran: ['fixes'], incomplete: unusable }), C2);
+  assert.equal(fixBase({ round: 3, commit: C2, previous, ran: ['concurrency'], incomplete: [] }), C1);
 });
 
 test('concludeRound records the passes to run again in the next round', () => {

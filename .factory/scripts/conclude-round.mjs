@@ -87,12 +87,23 @@ export function nextPasses(next, incomplete) {
 // the findings it had to check are carried too: nobody saw them fixed. None in the first round.
 export function carriedFindings(previous, ran = ['fixes'], incomplete = []) {
   if (!previous || !Array.isArray(previous.findings)) return [];
-  const fixesChecked = ran.includes('fixes') && !incomplete.some((p) => p.pass === 'fixes');
+  const usable = (pass) => ran.includes(pass) && !incomplete.some((p) => p.pass === pass);
   return previous.findings.filter((f) => {
-    if (f.pass !== 'fixes' && ran.includes(f.pass)) return false;
+    // Only a pass that ran again with a usable result has reported its findings anew.
+    if (f.pass !== 'fixes' && usable(f.pass)) return false;
     if (isForAPerson(f) || !isBlocking(f)) return true;
-    return !fixesChecked;
+    return !usable('fixes');
   });
+}
+
+// The commit up to which the implementer's work has been reviewed, where the next fixes pass starts
+// its diff: the round's commit after round 1 (the whole change was reviewed) or after a usable fixes
+// pass; otherwise the one of the round before, so that work no usable pass looked at is in the next
+// diff.
+export function fixBase({ round, commit, previous, ran, incomplete }) {
+  if (round === 1) return commit;
+  if (ran.includes('fixes') && !incomplete.some((p) => p.pass === 'fixes')) return commit;
+  return previous?.fixBase ?? previous?.commit ?? commit;
 }
 
 // The round's state. `outcome` is concludeReview's result, or null when the round ran no review;
@@ -142,6 +153,7 @@ export function concludeRound({ round, implement, review, commit, base, implemen
     missing: outcome?.missing ?? 0,
     incomplete,
     nextPasses: nextPasses(next, incomplete),
+    fixBase: fixBase({ round, commit, previous, ran: review ? ran : [], incomplete }),
     verificationError: outcome?.verification?.error ?? null,
     history,
   };

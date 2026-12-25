@@ -19,8 +19,11 @@
 //
 // With ANSWER_CHECK=review (the review passes, not the verifier), also says whether the conclude
 // job will be able to read the message, in GITHUB_OUTPUT: readable=true|false, error=<why not>
-// (fixed texts of parseReview, never the agent's) and session=<the OpenCode session id>, so that
-// the workflow can ask the agent, once, to send its answer again.
+// (fixed texts of parseReview, never the agent's), session=<the OpenCode session id> and
+// retry=true|false, so that the workflow can ask the agent, once, to send its answer again.
+// FIRST_REVIEW names the review.json of the first answer, when this one was sent again: an answer
+// sent again that approves where the first asked for changes is left out, so the pass has no
+// usable result.
 //
 // Runs in the review job, after the agent. The logs were written by the branch's code and the
 // message by the agent: the conclude and finish jobs validate and redact them again.
@@ -68,14 +71,26 @@ export function reviewFile({ summary, checks, key, keep }) {
 }
 
 const SESSION_ID = /^ses_[A-Za-z0-9]{1,64}$/;
+const TURNED = '[left out: the answer sent again approves where the first asked for changes]';
 
 // Whether the conclude job can read the review's message (the one written to review.json), and
-// the session to continue when it cannot: { readable, error, session }. The session id comes from
-// the events, and only an id of the expected form is kept.
+// the session to continue when it cannot: { readable, error, session, retry }. The session id comes
+// from the events, and only an id of the expected form is kept. retry only when the message is an
+// attempt at the review's JSON: not when the agent ended with something else, such as a question
+// or a note that it could not finish.
 export function answerCheck(file, events) {
   const { error } = parseReview(file.message);
   const ids = events.map((e) => e.sessionID).filter((id) => typeof id === 'string' && SESSION_ID.test(id));
-  return { readable: !error, error: error ?? '', session: ids.length > 0 ? ids[ids.length - 1] : '' };
+  const session = ids.length > 0 ? ids[ids.length - 1] : '';
+  const attempt = /```json/.test(file.message) || /"verdict"\s*:/.test(file.message);
+  return { readable: !error, error: error ?? '', session, retry: Boolean(error) && session !== '' && attempt };
+}
+
+// The review file of an answer sent again, compared with the first answer's message: an approval
+// where the first asked for changes is left out.
+export function guardRetry(file, firstMessage) {
+  const askedForChanges = /"verdict"\s*:\s*"request_changes"/.test(firstMessage ?? '');
+  return askedForChanges && parseReview(file.message).verdict === 'approve' ? { ...file, message: TURNED } : file;
 }
 
 function main() {
@@ -97,11 +112,14 @@ function main() {
     appendFileSync(env.GITHUB_STEP_SUMMARY, renderSummary({ change, model: env.MODEL ?? '', summary, key, times, role: env.PASS ? `Reviewer, ${env.PASS} pass` : 'Reviewer' }));
   }
   mkdirSync(outDir, { recursive: true });
-  const file = reviewFile({ summary, checks, key, keep });
+  let file = reviewFile({ summary, checks, key, keep });
+  if (env.FIRST_REVIEW && existsSync(env.FIRST_REVIEW)) {
+    file = guardRetry(file, String(JSON.parse(readFileSync(env.FIRST_REVIEW, 'utf8')).message ?? ''));
+  }
   writeFileSync(join(outDir, 'review.json'), `${JSON.stringify(file)}\n`);
   if (env.ANSWER_CHECK === 'review') {
     const check = answerCheck(file, events);
-    if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `readable=${check.readable}\nerror=${check.error}\nsession=${check.session}\n`);
+    if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `readable=${check.readable}\nerror=${check.error}\nsession=${check.session}\nretry=${check.retry}\n`);
     console.log(check.readable ? 'the review can be read' : `the review cannot be read: ${check.error}`);
   }
   if (containsKey(summary.allText, key)) {

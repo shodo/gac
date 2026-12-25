@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { tail, checkResult, reviewFile, answerCheck } from './collect-review.mjs';
+import { tail, checkResult, reviewFile, answerCheck, guardRetry } from './collect-review.mjs';
 import { publicTokens } from './lib/public-tokens.mjs';
 import { newRepo } from './testing/repo.mjs';
 
@@ -77,7 +77,33 @@ test('answerCheck says whether the review can be read and which session to conti
   const bad = answerCheck(broken, events);
   const forged = answerCheck(broken, [{ type: 'text', sessionID: 'ses_x; rm -rf /' }]);
   // Assert
-  assert.deepEqual(ok, { readable: true, error: '', session: 'ses_abc123' });
-  assert.deepEqual(bad, { readable: false, error: 'the final message holds no valid JSON', session: 'ses_abc123' });
+  assert.deepEqual(ok, { readable: true, error: '', session: 'ses_abc123', retry: false });
+  assert.deepEqual(bad, { readable: false, error: 'the final message holds no valid JSON', session: 'ses_abc123', retry: true });
   assert.equal(forged.session, '');
+  assert.equal(forged.retry, false);
+});
+
+// A run that ended without attempting the JSON (it gave up, or asked something) did not finish its
+// review: asking only for the answer again would turn a partial review into a usable one.
+test('answerCheck asks for the answer again only when the message attempts the JSON', () => {
+  // SUT
+  const gaveUp = answerCheck({ message: 'I could not finish the review.' }, [{ sessionID: 'ses_abc123' }]);
+  // Assert
+  assert.equal(gaveUp.readable, false);
+  assert.equal(gaveUp.retry, false);
+});
+
+test('guardRetry leaves out an answer sent again that approves where the first asked for changes', () => {
+  // Setup
+  const first = '```json\n{"verdict": "request_changes", "findings": [{"problem":"p"\n"fix":"f"}]}\n```';
+  const approve = { message: '```json\n{"verdict":"approve","summary":"s","examined":[],"findings":[]}\n```' };
+  const changes = { message: '```json\n{"verdict":"request_changes","summary":"s","examined":[],"findings":[{"category":"bug","problem":"p"}]}\n```' };
+  // SUT
+  const turned = guardRetry(approve, first);
+  const kept = guardRetry(changes, first);
+  const firstApproved = guardRetry(approve, first.replace('request_changes', 'approve'));
+  // Assert
+  assert.match(turned.message, /left out: the answer sent again approves/);
+  assert.equal(kept.message, changes.message);
+  assert.equal(firstApproved.message, approve.message);
 });
