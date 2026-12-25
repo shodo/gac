@@ -379,7 +379,8 @@ func assertAttributeChanges(t *testing.T, got []app.AttributeChangeInput, want [
 }
 
 // TestPatchMembersReachTheUpdaterInBodyOrder verifies a patch body forwards every member to the
-// update use case in body order with its raw value, maps null to Remove and keeps duplicates.
+// update use case in body order with its raw, non-canonical value bytes, maps null to Remove and
+// keeps duplicates.
 func TestPatchMembersReachTheUpdaterInBodyOrder(t *testing.T) {
 	// Setup
 	updater := &fakeResourceAttributesUpdater{
@@ -392,7 +393,7 @@ func TestPatchMembersReachTheUpdaterInBodyOrder(t *testing.T) {
 
 	// SUT
 	rec := serveBody(mux, http.MethodPatch, "/api/v1/resources/acme/document/42/attributes",
-		`{"team":"A","draft":null,"level":3,"team":"B","tags":["x","a"]}`)
+		`{"team":"A","draft":null,"level":3,"team":"B","tags":[ "x", "a" ],"geo":{"a":1,"a":2}}`)
 
 	// Assert
 	assertJSON(t, rec, http.StatusOK, `{"team":"B"}`)
@@ -414,7 +415,8 @@ func TestPatchMembersReachTheUpdaterInBodyOrder(t *testing.T) {
 		{name: "draft", value: `null`, remove: true},
 		{name: "level", value: `3`},
 		{name: "team", value: `"B"`},
-		{name: "tags", value: `["x","a"]`},
+		{name: "tags", value: `[ "x", "a" ]`},
+		{name: "geo", value: `{"a":1,"a":2}`},
 	})
 }
 
