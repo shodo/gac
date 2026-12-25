@@ -107,6 +107,37 @@ func TestEmptyPatchChangesNothing(t *testing.T) {
 	}
 }
 
+// TestRecordValueIsReplacedAsAWhole verifies setting an existing record attribute replaces the
+// previous record instead of merging its fields with the stored one.
+func TestRecordValueIsReplacedAsAWhole(t *testing.T) {
+	t.Parallel()
+	// Setup
+	db := newDatabase(t)
+	gac := startReadyGac(t, db)
+	createResource(t, gac, "acme", "document", "42")
+	initialStatus, _, initialBody := gac.send(t, http.MethodPatch,
+		"/api/v1/resources/acme/document/42/attributes",
+		`{"geo":{"city":"Rome","country":"IT"}}`)
+	if initialStatus != http.StatusOK {
+		t.Fatalf("initial PATCH status = %d, want 200 (body %s)", initialStatus, initialBody)
+	}
+
+	// SUT
+	status, header, body := gac.send(t, http.MethodPatch,
+		"/api/v1/resources/acme/document/42/attributes", `{"geo":{"country":"FR"}}`)
+
+	// Assert
+	if status != http.StatusOK {
+		t.Errorf("status = %d, want 200", status)
+	}
+	if ct := header.Get("Content-Type"); ct != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", ct)
+	}
+	if want := `{"geo":{"country":"FR"}}`; body != want {
+		t.Errorf("body = %s, want %s", body, want)
+	}
+}
+
 // TestAttributeNamesAreCaseSensitiveOverHTTP verifies names differing only in case are distinct
 // attributes.
 func TestAttributeNamesAreCaseSensitiveOverHTTP(t *testing.T) {

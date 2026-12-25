@@ -171,18 +171,19 @@ answers `200` with:
 
 and the same body is returned by `GET`. A resource without attributes is `{}`.
 
-A `PATCH` body is a JSON Merge Patch object (RFC 7396): each member sets the attribute of that
-name, `null` removes it, absent names are left unchanged, and a name changed twice answers
-`400 {"error":"invalid attribute name"}`. All changes are applied at once or none is: a rejected
-change leaves every stored attribute unchanged, and the error body never echoes the rejected name
-or value. The request `Content-Type` is not checked, so `application/merge-patch+json` and
-`application/json` are both accepted. The body must be a single JSON object: an empty body, invalid
-JSON, a non-object, trailing content or a body nested too deeply for gac to read as JSON answers
-`400 {"error":"invalid request body"}`. A record nested more than 32 levels deep answers
-`400 {"error":"invalid attribute value"}`, or `400 {"error":"invalid request body"}` if it is
-nested too deeply for gac to read as JSON; neither changes any attribute. A PATCH body larger than
-1048576 bytes (1 MiB) answers `413 {"error":"request body too large"}`. Unexpected failures on
-these endpoints answer `500 {"error":"internal error"}` without exposing the cause.
+A `PATCH` body is a JSON object of attribute changes: each member sets the attribute of that name,
+replacing its previous value as a whole, records included; `null` removes it, absent names are left
+unchanged, and a name changed twice answers `400 {"error":"invalid attribute name"}`. This is not
+JSON Merge Patch (RFC 7396): records are not merged field by field. All changes are applied at once
+or none is: a rejected change leaves every stored attribute unchanged, and the error body never
+echoes the rejected name or value. The request `Content-Type` is not checked, though
+`application/json` is the intended media type. The body must be a single JSON object: an empty
+body, invalid JSON, a non-object, trailing content or a body nested too deeply for gac to read as
+JSON answers `400 {"error":"invalid request body"}`. A record nested more than 32 levels deep
+answers `400 {"error":"invalid attribute value"}`, or `400 {"error":"invalid request body"}` if it
+is nested too deeply for gac to read as JSON; neither changes any attribute. A PATCH body larger
+than 1048576 bytes (1 MiB) answers `413 {"error":"request body too large"}`. Unexpected failures
+on these endpoints answer `500 {"error":"internal error"}` without exposing the cause.
 
 ### Service tests
 

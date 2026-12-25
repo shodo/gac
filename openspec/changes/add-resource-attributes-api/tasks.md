@@ -74,13 +74,13 @@ this change writes no domain, persistence or migration code. Tests are black-box
 
 ## 6. Whole-value replacement (review finding 1)
 
-- [ ] 6.1 Add the service test "Record value is replaced as a whole" to
+- [x] 6.1 Add the service test "Record value is replaced as a whole" to
   `service-tests/attributes_test.go` (design D5); `go vet -tags servicetest ./service-tests/...`
   passes
-- [ ] 6.2 In `internal/authz/http`, rename `decodeMergePatch` and reword `errMalformedPatchBody` and
+- [x] 6.2 In `internal/authz/http`, rename `decodeMergePatch` and reword `errMalformedPatchBody` and
   the test comments so that they no longer call the body a merge patch (design D3), with no change
   of behaviour; `make check` passes
-- [ ] 6.3 In `README.md`, describe the body as a JSON object of attribute changes whose values are
+- [x] 6.3 In `README.md`, describe the body as a JSON object of attribute changes whose values are
   replaced as a whole, records included, say that it is not JSON Merge Patch (RFC 7396), and stop
   presenting `application/merge-patch+json` as supported; `make check` passes
 

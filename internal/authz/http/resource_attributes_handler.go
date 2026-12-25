@@ -21,7 +21,7 @@ const (
 	jsonNull              = "null"
 )
 
-var errMalformedPatchBody = errors.New("merge patch body must be a single JSON object")
+var errMalformedPatchBody = errors.New("patch body must be a single JSON object")
 
 // resourceAttributesGetter is the get-resource-attributes use case the handler calls.
 type resourceAttributesGetter interface {
@@ -76,7 +76,7 @@ func (h *ResourceAttributesHandler) get(w http.ResponseWriter, r *http.Request) 
 
 func (h *ResourceAttributesHandler) update(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxPatchBodyBytes)
-	changes, err := decodeMergePatch(r.Body)
+	changes, err := decodePatchBody(r.Body)
 	if err != nil {
 		writeDecodeError(h.logger, w, err)
 		return
@@ -99,7 +99,7 @@ func (h *ResourceAttributesHandler) update(w http.ResponseWriter, r *http.Reques
 	writeJSON(h.logger, w, http.StatusOK, body)
 }
 
-func decodeMergePatch(body io.Reader) ([]app.AttributeChangeInput, error) {
+func decodePatchBody(body io.Reader) ([]app.AttributeChangeInput, error) {
 	decoder := json.NewDecoder(body)
 	token, err := decoder.Token()
 	if err != nil {

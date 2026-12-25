@@ -378,8 +378,8 @@ func assertAttributeChanges(t *testing.T, got []app.AttributeChangeInput, want [
 	}
 }
 
-// TestPatchMembersReachTheUpdaterInBodyOrder verifies a Merge Patch body forwards every member to
-// the update use case in body order with its raw value, maps null to Remove and keeps duplicates.
+// TestPatchMembersReachTheUpdaterInBodyOrder verifies a patch body forwards every member to the
+// update use case in body order with its raw value, maps null to Remove and keeps duplicates.
 func TestPatchMembersReachTheUpdaterInBodyOrder(t *testing.T) {
 	// Setup
 	updater := &fakeResourceAttributesUpdater{
@@ -425,7 +425,7 @@ func TestPatchContentTypeIsNotChecked(t *testing.T) {
 		name        string
 		contentType string
 	}{
-		{"merge patch", "application/merge-patch+json"},
+		{"merge patch media type", "application/merge-patch+json"},
 		{"plain text", "text/plain"},
 	}
 	for _, tc := range cases {
