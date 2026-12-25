@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { decideNext, nextPasses, carriedFindings, fixBase, concludeRound, fixInput } from './conclude-round.mjs';
+import { decideNext, ifLast, nextPasses, carriedFindings, fixBase, concludeRound, fixInput } from './conclude-round.mjs';
 import { parseStatus, countOpenTasks, readAgentReport } from './lib/implementer.mjs';
 
 const C1 = '1'.repeat(40);
@@ -26,11 +26,13 @@ const outcome = (findings = [], extra = {}) => ({
 const NO_JSON = { pass: 'concurrency', reason: 'the final message holds no valid JSON' };
 const next = (extra) => decideNext({ implement: true, review: true, implementer: DONE, openTasks: 0, outcome: outcome(), findings: [], ...extra });
 
-// The loop goes on only while the implementer has something to fix, and stops for a person.
-test('decideNext asks for another round only for work the implementer can do', () => {
+// The loop goes on while the implementer has something to fix, minor findings included, and stops
+// for a person.
+test('decideNext asks for another round for any work the implementer can do', () => {
   // SUT and Assert
   assert.equal(next({}), 'complete');
-  assert.equal(next({ findings: [minor()] }), 'complete');
+  assert.equal(next({ findings: [minor()] }), 'implement');
+  assert.equal(next({ findings: [design({ severity: 'minor' })] }), 'complete');
   assert.equal(next({ findings: [bug()] }), 'implement');
   assert.equal(next({ findings: [design()] }), 'needs-human');
   assert.equal(next({ findings: [design(), bug()] }), 'implement');
@@ -82,7 +84,7 @@ test('carriedFindings keeps the findings the implementer was not asked to fix', 
   // SUT
   const carried = carriedFindings(previous);
   // Assert
-  assert.deepEqual(carried.map((f) => f.problem), ['b', 'c']);
+  assert.deepEqual(carried.map((f) => f.problem), ['b']);
   assert.deepEqual(carriedFindings(null), []);
 });
 
@@ -107,9 +109,9 @@ test('carriedFindings drops the findings of a pass that ran again and keeps thos
   assert.deepEqual(rerun.map((f) => f.problem), ['b']);
   assert.deepEqual(fixesUnusable.map((f) => f.problem), ['a', 'b', 'c', 'd']);
   assert.deepEqual(reviewOnly.map((f) => f.problem), ['a', 'b']);
-  // A pass that ran again without a usable result reported nothing anew: its findings stay, but
-  // for the blocking ones of the implementer, which the usable fixes pass checked.
-  assert.deepEqual(rerunUnusable.map((f) => f.problem), ['b', 'c']);
+  // A pass that ran again without a usable result reported nothing anew, but the usable fixes pass
+  // checked the findings of the implementer: only the one for a person stays.
+  assert.deepEqual(rerunUnusable.map((f) => f.problem), ['b']);
 });
 
 // The next fixes pass must see in its diff every change of the implementer that no usable pass
@@ -168,19 +170,30 @@ test('concludeRound without a review records no verdict and asks for a person', 
 });
 
 // The implementer gets only the blocking findings it can fix, and the failed checks.
-test('fixInput gives the implementer its blocking findings and the failed checks', () => {
+test('fixInput gives the implementer its findings, blocking first, and the failed checks', () => {
   // Setup
   const state = {
-    findings: [design(), minor(), bug({ path: 'a.go', line: 3, problem: 'x' }), bug({ problem: 'y' })],
+    findings: [design(), minor({ problem: 'm' }), bug({ path: 'a.go', line: 3, problem: 'x' }), bug({ problem: 'y' })],
     failed: [{ name: 'service-test', exit: 1, log: '--- FAIL' }],
     openTasks: 1,
   };
   // SUT
   const input = fixInput(state);
   // Assert
-  assert.deepEqual(input.findings.map((f) => [f.id, f.problem, f.path ?? null, f.line ?? null]), [[1, 'x', 'a.go', 3], [2, 'y', null, null]]);
+  assert.deepEqual(input.findings.map((f) => [f.id, f.severity, f.problem, f.path ?? null, f.line ?? null]), [[1, 'blocking', 'x', 'a.go', 3], [2, 'blocking', 'y', null, null], [3, 'minor', 'm', null, null]]);
   assert.deepEqual(input.failed_checks, [{ name: 'service-test', log: '--- FAIL' }]);
   assert.equal(input.open_tasks, 1);
+});
+
+// When no round is left, minor findings do not keep the run from being complete.
+test('ifLast ends complete when only minor findings are left for the implementer', () => {
+  // Setup
+  const base = { implement: true, review: true, implementer: DONE, openTasks: 0, outcome: outcome() };
+  // SUT and Assert
+  assert.equal(ifLast({ ...base, findings: [minor()] }), 'complete');
+  assert.equal(ifLast({ ...base, findings: [minor(), bug()] }), 'needs-human');
+  assert.equal(ifLast({ ...base, findings: [minor()], outcome: outcome([], { missing: 1, incomplete: [NO_JSON] }) }), 'needs-human');
+  assert.equal(ifLast({ ...base, findings: [], openTasks: 1 }), 'needs-human');
 });
 
 test('parseStatus takes the last STATUS line', () => {

@@ -9,9 +9,9 @@ The change is `${CHANGE}`. Its files are in `openspec/changes/${CHANGE}/`.
 
 The problems to fix are in `${FINDINGS}`, a JSON file written by the workflow from the review:
 
-- `findings`: each with an `id`, a `category`, a one-line `title`, the `path` and `line` where the
-  fix goes (when the problem is in a file), the `requirement` or rule of `AGENTS.md` it breaks, the
-  `problem` and the suggested `fix`;
+- `findings`: each with an `id`, a `category`, a `severity` (`blocking` first, then `minor`: fix
+  both), a one-line `title`, the `path` and `line` where the fix goes (when the problem is in a
+  file), the `requirement` or rule of `AGENTS.md` it breaks, the `problem` and the suggested `fix`;
 - `failed_checks`: the checks that failed on the reviewed commit (`make-check`, `service-test`),
   each with the end of its log.
 

@@ -9,7 +9,7 @@ import {
   foldComments, filesForPass, mergeFindings, isTestFile, parseVerdicts, applyVerdicts, renderFinding,
 } from './lib/review.mjs';
 import { concludeRound } from './conclude-round.mjs';
-import { renderFinal, decideOutcome } from './finish-run.mjs';
+import { renderFinal, renderRunDetails, decideOutcome } from './finish-run.mjs';
 
 const KEY = 'zen-key-0123456789abcdefghijklmnop';
 const PASSED = [{ name: 'make-check', exit: 0, log: '' }, { name: 'service-test', exit: 0, log: '' }];
@@ -24,10 +24,10 @@ const reviewOf = ({ reviews, passes, verification, outcomes = OK, commentable = 
   const outcome = concludeReview({ reviews, passes, verification, outcomes, changedFiles });
   const state = concludeRound({ round: 1, implement: false, review: true, commit: 'c'.repeat(40), base: 'b'.repeat(40), implementer: null, openTasks: 0, outcome, previous: null });
   const { body, comments } = renderFinal({
-    state, rounds: 1, outcome: decideOutcome({ state }), safe: safeText(key, keep), commentable, unchangedSince: () => true,
-    change: 'add-x', model: 'opencode/m', runUrl: 'https://github.com/o/r/actions/runs/7',
+    state, outcome: decideOutcome({ state }), safe: safeText(key, keep), commentable, unchangedSince: () => true,
+    change: 'add-x', model: 'opencode/m', runUrl: 'https://github.com/o/r/actions/runs/7', blobUrl: `https://github.com/o/r/blob/${'c'.repeat(40)}`,
   });
-  return { body, comments, verdict: outcome.verdict, outcome };
+  return { body, comments, verdict: outcome.verdict, outcome, details: renderRunDetails(state, safeText(key, keep)) };
 };
 // A review where `review` is the code pass and the other passes found nothing.
 const build = (review, extra = {}) => reviewOf({
@@ -160,8 +160,8 @@ test('the review puts findings on diff lines as comments, the others in the body
   // Assert
   assert.equal(verdict, 'request_changes');
   assert.deepEqual(comments.map((c) => [c.path, c.line, c.side]), [['a.go', 2, 'RIGHT']]);
-  assert.match(comments[0].body, /\*\*bug\*\* · other code pass/);
-  assert.match(body, /Where: a\.go:99/);
+  assert.match(comments[0].body, /· \*\*bug\*\*\n/);
+  assert.match(body, /In \[`a\.go:99`\]\(https:\/\/github\.com\/o\/r\/blob\/c{40}\/a\.go#L99\)\./);
   assert.match(body, /NEEDS HUMAN/);
 });
 
@@ -208,7 +208,6 @@ test('the review reports a pass whose message holds no review, and calls the rev
   assert.equal(comments.length, 0);
   assert.match(body, /NEEDS HUMAN/);
   assert.match(body, /\*\*Why:\*\* no usable result from the other code pass \(the final message holds no valid JSON\): nobody looked at what it covers\./);
-  assert.match(body, /round 1: 0 blocking for the implementer, 0 for you, no usable result from other code/);
 });
 
 // A pass whose job failed leaves no review.json: the review says so.
@@ -281,8 +280,8 @@ test('the review marks design findings for a person', () => {
   const { body, verdict } = build(clean(), { reviews: { spec } });
   // Assert
   assert.equal(verdict, 'request_changes');
-  assert.match(body, /#1 · \*\*blocking\*\* · for you \(specs or design\) · \*\*design\*\* · specs and design pass/);
-  assert.match(body, /\| 1 \| \*\*blocking\*\* \| \*\*you\*\* \| design \|/);
+  assert.match(body, /#1 · \*\*blocking\*\* · for you \(specs or design\) · \*\*design\*\*\n/);
+  assert.match(body, /\| 1 \| \*\*blocking\*\* \| \*\*you\*\* \|/);
 });
 
 test('parseReview keeps the valid paths of examined', () => {
@@ -438,14 +437,15 @@ test('the review applies the verification and lists the rejected findings apart'
     ]),
   };
   // SUT
-  const { body, comments, verdict } = build(review, { verification, commentable: new Map([['a.go', new Set([2])]]) });
+  const { body, comments, verdict, details } = build(review, { verification, commentable: new Map([['a.go', new Set([2])]]) });
   // Assert
   assert.equal(verdict, 'request_changes');
   assert.equal(comments.length, 1);
-  assert.match(comments[0].body, /· other code pass · confirmed/);
-  assert.match(body, /<details><summary>Findings rejected by verification in round 1<\/summary>/);
-  assert.match(body, /Rejected because: the library documents it/);
-  assert.match(body, /Evidence: pgx\/tx\.go:256/);
+  assert.match(comments[0].body, /Problem: real/);
+  // The pull request shows only what is left to fix; the rejected findings are in the job summary.
+  assert.doesNotMatch(body, /wrong|Rejected/);
+  assert.match(details, /Rejected because: the library documents it/);
+  assert.match(details, /Evidence: pgx\/tx\.go:256/);
 });
 
 test('the review says when the verification gave no usable result', () => {
@@ -560,8 +560,8 @@ test('the review lists every finding in a table under the verdict, even those wi
   const { body, comments } = build(review, { commentable: new Map([['a.go', new Set([2])], ['b.go', new Set([3])]]) });
   // Assert
   assert.equal(comments.length, 2);
-  assert.match(body, /\*\*Why:\*\* 1 blocking finding\(s\) for the implementer after the last round \(1 of 1\)\. 1 minor finding\(s\) do not block\./);
-  assert.match(body, /\| 1 \| \*\*blocking\*\* \| implementer \| bug \| `b\.go:3` \| `(word ){23}word…` \|/);
-  assert.match(body, /\| 2 \| minor \| implementer \| bug \| `a\.go:2` \| `Ignored \\\| error x` \|/);
+  assert.match(body, /\*\*Why:\*\* 1 blocking finding\(s\) the implementer did not fix\. 1 minor finding\(s\) do not block\./);
+  assert.match(body, /\| 1 \| \*\*blocking\*\* \| implementer \| `(word ){19}word…` \| \[`b\.go:3`\]\(https:\/\/github\.com\/o\/r\/blob\/c{40}\/b\.go#L3\) \|/);
+  assert.match(body, /\| 2 \| minor \| implementer \| `Ignored \\\| error x` \| \[`a\.go:2`\]/);
   assert.match(comments[0].body, /^#1 · \*\*blocking\*\*/);
 });

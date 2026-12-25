@@ -20,12 +20,20 @@ import { parsePasses, mergeFindings } from './lib/review.mjs';
 import { knownPasses } from './lib/review-passes.mjs';
 
 // Each pass's review.json, by pass name; a missing or unreadable file is a pass without result.
+// The workflow downloads the passes' artifacts with a pattern: each into a directory named after
+// it (<prefix><pass>/review.json), except when the pattern matches a single artifact, which
+// download-artifact extracts straight into the path (review.json). So a review with one pass is
+// looked for in both places. The second can only be that pass's: the readers run only after every
+// pass uploaded its artifact under its own name, so a lone artifact is the pass's own, and with any
+// other artifact next to it each one gets its directory.
 export function readPassReviews(dir, passes, prefix = 'reviewer-report-') {
   const reviews = {};
-  for (const pass of knownPasses(passes)) {
-    const file = `${dir}/${prefix}${pass}/review.json`;
+  const known = knownPasses(passes);
+  for (const pass of known) {
+    const places = [`${dir}/${prefix}${pass}/review.json`, ...(known.length === 1 ? [`${dir}/review.json`] : [])];
+    const file = places.find((place) => existsSync(place));
     try {
-      const review = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
+      const review = file ? JSON.parse(readFileSync(file, 'utf8')) : null;
       if (review !== null && typeof review === 'object' && !Array.isArray(review)) reviews[pass] = review;
     } catch {
       // unreadable: a pass without result

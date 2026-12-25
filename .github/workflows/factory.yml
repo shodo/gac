@@ -9,13 +9,14 @@
 #            request or a branch that is not change/<name> stops here), and plans the rounds.
 #
 #   round_N  One round (factory-round.yml): the implementer, then the review. Round 1 implements
-#            the open tasks and reviews the whole change; each later round fixes the blocking
-#            findings for the implementer and the failed checks of the round before, and reviews
-#            those fixes, with the review passes of the round before that gave no usable result.
-#            A round runs only when the one before ended with work the implementer can do
-#            (implement) and the run has rounds left: a round with nothing blocking (complete), or
-#            with nothing for the implementer but findings for a person or a pass without a usable
-#            result, or a blocked implementer (needs-human), ends the run early.
+#            the open tasks and reviews the whole change; each later round fixes the findings for
+#            the implementer (minor ones too) and the failed checks of the round before, and
+#            reviews those fixes, with the review passes of the round before that gave no usable
+#            result. A round runs only when the one before ended with work the implementer can do
+#            (implement) and the run has rounds left: a round with nothing left (complete), or with
+#            nothing for the implementer but findings for a person or a pass without a usable
+#            result, or a blocked implementer (needs-human), ends the run early. After the last
+#            round, minor findings alone leave the run complete.
 #
 #   finish   Posts one review with what is still open after the last round, or a comment naming
 #            the job that failed, and sets factory:complete or factory:needs-human
