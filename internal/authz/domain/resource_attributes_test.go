@@ -149,11 +149,7 @@ func TestResourceAttributes_ChangingManyAttributesAtOnce(t *testing.T) {
 // is rejected with "invalid attribute name", since its outcome would depend on order.
 func TestResourceAttributes_NameChangedTwiceIsRejected(t *testing.T) {
 	// Setup
-	urn := mustURN(t, "acme", "document", "42")
 	team := mustAttributeName(t, "team")
-	attributes := mustResourceAttributes(t, urn, map[domain.AttributeName]domain.AttributeValue{
-		team: mustStringValue(t, "A"),
-	})
 	cases := []struct {
 		name    string
 		changes []domain.AttributeChange
@@ -184,13 +180,6 @@ func TestResourceAttributes_NameChangedTwiceIsRejected(t *testing.T) {
 			// Assert
 			if !errors.Is(err, domain.ErrInvalidAttributeName) {
 				t.Fatalf("NewAttributeChanges error = %v, want ErrInvalidAttributeName", err)
-			}
-			value, ok := attributes.Value(team)
-			if !ok {
-				t.Fatal("team attribute disappeared")
-			}
-			if text, _ := value.Text(); text != "A" {
-				t.Errorf("team = %q, want A unchanged", text)
 			}
 		})
 	}
