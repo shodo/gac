@@ -177,8 +177,10 @@ name, `null` removes it, absent names are left unchanged, and a name changed twi
 change leaves every stored attribute unchanged, and the error body never echoes the rejected name
 or value. The request `Content-Type` is not checked, so `application/merge-patch+json` and
 `application/json` are both accepted. The body must be a single JSON object: an empty body, invalid
-JSON, a non-object, trailing content or nesting objects and arrays more than 10000 levels deep (the
-patch object included) answers `400 {"error":"invalid request body"}`. A PATCH body larger than
+JSON, a non-object, trailing content or a body nested too deeply for gac to read as JSON answers
+`400 {"error":"invalid request body"}`. A record nested more than 32 levels deep answers
+`400 {"error":"invalid attribute value"}`, or `400 {"error":"invalid request body"}` if it is
+nested too deeply for gac to read as JSON; neither changes any attribute. A PATCH body larger than
 1048576 bytes (1 MiB) answers `413 {"error":"request body too large"}`. Unexpected failures on
 these endpoints answer `500 {"error":"internal error"}` without exposing the cause.
 

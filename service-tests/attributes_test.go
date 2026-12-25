@@ -9,6 +9,14 @@ import (
 	"testing"
 )
 
+func nestedRecordJSON(levels int, leaf string) string {
+	value := leaf
+	for range levels {
+		value = `{"a":` + value + `}`
+	}
+	return value
+}
+
 // TestAttributesAreSetAndReadBack verifies a PATCH sets several attributes atomically and answers
 // the canonical representation, which GET then returns as well.
 func TestAttributesAreSetAndReadBack(t *testing.T) {
@@ -200,6 +208,90 @@ func TestLargeAttributeValuesAreAccepted(t *testing.T) {
 	}
 	if getBody != want {
 		t.Errorf("GET body differs from expected %d-byte set body", len(want))
+	}
+}
+
+// TestRecordsAreAcceptedUpToTheMaximumNestingOf32Levels verifies a record nested 32 levels deep
+// with a set as its innermost value is stored and read back, while one nested 33 levels deep is
+// rejected as an invalid attribute value.
+func TestRecordsAreAcceptedUpToTheMaximumNestingOf32Levels(t *testing.T) {
+	t.Parallel()
+	// Setup
+	db := newDatabase(t)
+	gac := startReadyGac(t, db)
+	createResource(t, gac, "acme", "document", "42")
+	deepest := nestedRecordJSON(32, `["x"]`)
+	tooDeep := nestedRecordJSON(33, `["x"]`)
+
+	// SUT
+	status, _, responseBody := gac.send(t, http.MethodPatch,
+		"/api/v1/resources/acme/document/42/attributes", `{"deep":`+deepest+`}`)
+	getStatus, getBody := gac.get(t, "/api/v1/resources/acme/document/42/attributes")
+	tooDeepStatus, tooDeepHeader, tooDeepBody := gac.send(t, http.MethodPatch,
+		"/api/v1/resources/acme/document/42/attributes", `{"deep":`+tooDeep+`}`)
+
+	// Assert
+	if status != http.StatusOK {
+		t.Errorf("PATCH 32 levels status = %d, want 200 (body %s)", status, responseBody)
+	}
+	want := `{"deep":` + deepest + `}`
+	if responseBody != want {
+		t.Errorf("PATCH 32 levels body = %s, want %s", responseBody, want)
+	}
+	if getStatus != http.StatusOK {
+		t.Errorf("GET status = %d, want 200", getStatus)
+	}
+	if getBody != want {
+		t.Errorf("GET body = %s, want %s", getBody, want)
+	}
+	if tooDeepStatus != http.StatusBadRequest {
+		t.Errorf("PATCH 33 levels status = %d, want 400 (body %s)", tooDeepStatus, tooDeepBody)
+	}
+	if ct := tooDeepHeader.Get("Content-Type"); ct != "application/json" {
+		t.Errorf("PATCH 33 levels Content-Type = %q, want application/json", ct)
+	}
+	if want := `{"error":"invalid attribute value"}`; tooDeepBody != want {
+		t.Errorf("PATCH 33 levels body = %s, want %s", tooDeepBody, want)
+	}
+}
+
+// TestBodyNestedTooDeepIsRejected verifies a body whose only member's value is a record nested
+// 10000 levels deep, within the body size limit, answers 400 with either public error and leaves
+// the stored attributes unchanged.
+func TestBodyNestedTooDeepIsRejected(t *testing.T) {
+	t.Parallel()
+	// Setup
+	db := newDatabase(t)
+	gac := startReadyGac(t, db)
+	createResource(t, gac, "acme", "document", "42")
+	initialStatus, _, initialBody := gac.send(t, http.MethodPatch,
+		"/api/v1/resources/acme/document/42/attributes", `{"team":"A"}`)
+	if initialStatus != http.StatusOK {
+		t.Fatalf("initial PATCH status = %d, want 200 (body %s)", initialStatus, initialBody)
+	}
+	body := `{"deep":` + nestedRecordJSON(10000, `"leaf"`) + `}`
+
+	// SUT
+	status, header, responseBody := gac.send(t, http.MethodPatch,
+		"/api/v1/resources/acme/document/42/attributes", body)
+	getStatus, getBody := gac.get(t, "/api/v1/resources/acme/document/42/attributes")
+
+	// Assert
+	if status != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400 (body %s)", status, responseBody)
+	}
+	if ct := header.Get("Content-Type"); ct != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", ct)
+	}
+	if responseBody != `{"error":"invalid request body"}` &&
+		responseBody != `{"error":"invalid attribute value"}` {
+		t.Errorf("body = %s, want invalid request body or invalid attribute value", responseBody)
+	}
+	if getStatus != http.StatusOK {
+		t.Errorf("GET status = %d, want 200", getStatus)
+	}
+	if want := `{"team":"A"}`; getBody != want {
+		t.Errorf("GET body = %s, want %s", getBody, want)
 	}
 }
 

@@ -63,13 +63,13 @@ this change writes no domain, persistence or migration code. Tests are black-box
 
 ## 5. Nesting limit (review finding 3)
 
-- [ ] 5.1 In `internal/authz/http/resource_attributes_handler_test.go`, replace the tests that pin
+- [x] 5.1 In `internal/authz/http/resource_attributes_handler_test.go`, replace the tests that pin
   9999 and 10000 levels with one for a 100-level record reaching the updater as raw text (design
   D3, D5); `make check` passes
-- [ ] 5.2 Add the service tests "Records are accepted up to the maximum nesting of 32 levels" and
+- [x] 5.2 Add the service tests "Records are accepted up to the maximum nesting of 32 levels" and
   "Body nested too deep is rejected" to `service-tests/attributes_test.go` (design D5); `go vet
   -tags servicetest ./service-tests/...` passes
-- [ ] 5.3 Remove the 10000-level limit from `README.md` and describe both answers for a record
+- [x] 5.3 Remove the 10000-level limit from `README.md` and describe both answers for a record
   nested more than 32 levels deep; `make check` passes
 
 ## 6. Whole-value replacement (review finding 1)

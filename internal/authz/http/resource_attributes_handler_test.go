@@ -487,29 +487,11 @@ func TestMalformedPatchBodyIsRejected(t *testing.T) {
 	}
 }
 
-// TestBodyNestedTooDeepIsRejected verifies a patch body whose nesting exceeds encoding/json's
-// depth limit answers 400 invalid request body without calling the update use case.
-func TestBodyNestedTooDeepIsRejected(t *testing.T) {
+// TestRecordAboveDomainNestingLimitReachesTheUpdaterAsRawText verifies a record nested 100 levels
+// deep reaches the update use case as raw text, leaving the domain's 32-level rule to the use case.
+func TestRecordAboveDomainNestingLimitReachesTheUpdaterAsRawText(t *testing.T) {
 	// Setup
-	updater := &fakeResourceAttributesUpdater{}
-	mux := newAttributesTestMux(&fakeResourceAttributesGetter{}, updater, nil)
-	body := `{"team":` + nestedRecordJSON(10000) + `}`
-
-	// SUT
-	rec := serveBody(mux, http.MethodPatch, "/api/v1/resources/acme/document/42/attributes", body)
-
-	// Assert
-	assertJSON(t, rec, http.StatusBadRequest, `{"error":"invalid request body"}`)
-	if updater.called {
-		t.Error("updater was called for a body nested too deep")
-	}
-}
-
-// TestDeeplyNestedRecordValueIsAnInvalidValue verifies a value nested 9999 levels deep reaches the
-// update use case as raw text and its invalid-value answer is returned as 400.
-func TestDeeplyNestedRecordValueIsAnInvalidValue(t *testing.T) {
-	// Setup
-	raw := nestedRecordJSON(9999)
+	raw := nestedRecordJSON(100)
 	updater := &fakeResourceAttributesUpdater{
 		err: mustTestAppError(t, app.KindInvalidInput, "invalid attribute value"),
 	}
