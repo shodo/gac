@@ -43,11 +43,13 @@ test('rules: the protected paths, and the change tasks.md as the one exception',
     'makefile', 'go.work', 'go.work.sum', '.gitattributes', 'internal/.gitattributes',
     '.golangci.yml', 'sub/.golangci.toml', '.golangci/ruleguard/rules.go', '.golangci/lint.work',
     'scripts/check-branch-name.sh', '.github/workflows/CI.yml', '.factory/prompts/implementer.md',
-    '.agents/skills/x/SKILL.md',
+    '.agents/skills/x/SKILL.md', 'opencode.json', 'opencode.jsonc', 'internal/opencode.json',
+    '.opencode/plugin/x.ts', 'internal/.opencode/agent/x.md', '.claude/settings.json',
+    '.opencode', 'internal/.claude',
   ];
   const freePaths = [
     TASKS, 'internal/a.go', 'migrations/migrations_test.go', 'migrations/00002_new.sql',
-    'go.mod', 'docs/AGENTS.md', 'internal/makefile.go', 'README.md',
+    'go.mod', 'docs/AGENTS.md', 'internal/makefile.go', 'README.md', 'internal/opencode.go', '.opencodex/a', 'opencode.json.md',
   ];
   // SUT + Assert
   for (const path of protectedPaths) assert.equal(isProtected(path, CHANGE), true, path);

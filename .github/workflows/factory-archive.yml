@@ -19,7 +19,7 @@
 #            markdown files as data, and the factory scripts from main.
 #
 # The trigger is pull_request_target, so this file and the factory scripts always come from main
-# (see factory-implement.yml). It relies on the Actions policy that allows pull_request_target for
+# (see factory.yml). It relies on the Actions policy that allows pull_request_target for
 # this file and lets only the owner start it.
 name: Factory archive
 run-name: ${{ github.event.label.name != 'factory:archive' && format('skip, label {0}', github.event.label.name) || format('archive {0}', github.event.pull_request.head.ref) }}
@@ -35,14 +35,14 @@ defaults:
   run:
     shell: bash
 
-# Shares its group with factory-implement.yml, so that an archive never runs while the implementer
+# Shares its group with factory.yml, so that an archive never runs while the implementer
 # is still pushing to the same branch. Other labels get a group of their own.
 concurrency:
   group: ${{ github.event.label.name != 'factory:archive' && format('factory-ignored-{0}', github.run_id) || format('factory-{0}', github.event.pull_request.head.ref) }}
   cancel-in-progress: false
 
 env:
-  # The OpenSpec CLI used for the design locally and by factory-implement.yml.
+  # The OpenSpec CLI used for the design locally and by factory-round.yml.
   OPENSPEC_VERSION: 2.3.0
 
 jobs:
@@ -161,7 +161,7 @@ jobs:
           gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --title "$TITLE"
           # One at a time: either may be missing (the change skipped the implementer, or the
           # last run went well), and a missing label must not keep the other.
-          for label in factory:review factory:needs-human; do
+          for label in factory:complete factory:needs-human factory:review; do
             GH_TOKEN="$LABEL_TOKEN" gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$label" || true
           done
           if [ "$ALREADY" = "true" ]; then

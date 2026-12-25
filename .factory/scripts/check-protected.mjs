@@ -5,7 +5,7 @@
 //
 // Usage: node check-protected.mjs <change> <base> <head>
 //
-// Both jobs of factory-implement.yml run it. In the implement job it only fails early: that job
+// The implement and push jobs of factory-round.yml run it. In the implement job it only fails early: that job
 // has run agent code, which could have tampered with anything on disk. The push job, which runs
 // no agent code, runs it again on the exact commits it pushes, and that run is the one that counts.
 //

@@ -11,7 +11,14 @@ const MIN_FENCE = 3;
 // change name (add-resource-read-api): a run equal to one of them is left as it is. The key
 // itself is checked separately (containsKey), so keeping these words cannot let it through.
 export function redact(text, keep = []) {
-  return text.replace(LONG_TOKEN, (run) => (keep.includes(run) ? run : '[redacted]'));
+  const kept = keep instanceof Set ? keep : new Set(keep);
+  return text.replace(LONG_TOKEN, (run) => (kept.has(run) ? run : '[redacted]'));
+}
+
+// The runs redact() would hide, found in text: for a `keep` set made of text that is already
+// public, such as the files of a pushed branch, so that a review can name its identifiers.
+export function longTokens(text) {
+  return new Set(text.match(LONG_TOKEN) ?? []);
 }
 
 // Whether text contains the key raw, base64-encoded, or with everything but letters and digits
@@ -44,6 +51,30 @@ export function cut(text, maxLines, maxChars) {
 
 // A fenced code block that text cannot close: the fence is longer than any run of backticks in it.
 // GitHub renders no @mention, link or HTML inside it.
+// Text broken into lines of at most `width` characters, at spaces, for prose shown in a code block
+// (GitHub does not wrap a code block: a long line scrolls sideways). A word longer than `width`
+// stays whole. A line that starts with a label ("Problem: ") keeps its continuation lines
+// indented under the text after the label.
+export function wrap(text, width = 100) {
+  return text.split('\n').map((line) => {
+    if (line.length <= width) return line;
+    const label = line.match(/^[A-Z][A-Za-z ]{0,30}: /)?.[0] ?? '';
+    const indent = ' '.repeat(label.length);
+    const out = [];
+    let current = label;
+    for (const word of line.slice(label.length).split(/ +/)) {
+      if (current.trim() !== '' && current !== label && current.length + 1 + word.length > width) {
+        out.push(current);
+        current = indent + word;
+      } else {
+        current = current === label || current === indent ? current + word : `${current} ${word}`;
+      }
+    }
+    out.push(current);
+    return out.join('\n');
+  }).join('\n');
+}
+
 export function fence(text) {
   const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
   const ticks = '`'.repeat(Math.max(MIN_FENCE, longest + 1));

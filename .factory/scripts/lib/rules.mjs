@@ -1,5 +1,5 @@
 // The factory's rules about what the implementer may change: one place for both jobs of
-// factory-implement.yml and for their tests.
+// factory-round.yml and for their tests.
 
 // A change name: lowercase letters and digits, single hyphens between them. It names the branch
 // (change/<name>) and the directory openspec/changes/<name>/, so it is checked before it is used
@@ -14,6 +14,7 @@ export const CHANGE_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 //   .gitattributes         can change how files are checked out and diffed
 //   .golangci.*, .golangci/ the linter configuration and gac's own lint rules
 //   scripts/, .github/, .factory/, .agents/  the checks, the workflows, the factory, the skills
+//   opencode.json(c), .opencode/, .claude/     agent configuration (AGENT_CONFIG, below)
 export const PROTECTED = new RegExp(
   [
     '^openspec/',
@@ -28,8 +29,19 @@ export const PROTECTED = new RegExp(
     '^\\.github/',
     '^\\.factory/',
     '^\\.agents/',
+    '(^|/)opencode\\.jsonc?$',
+    '(^|/)\\.opencode(/|$)',
+    '(^|/)\\.claude(/|$)',
   ].join('|'),
 );
+
+// Files an agent loads from the project it runs in, at any level: OpenCode's project config
+// (permissions, agents, commands, plugins, which run code) and Claude's. Their permissions come
+// only from .factory/opencode/, so a checkout holding any of these stops the run before the
+// agent starts (check-agent-config.mjs), and the implementer may never add one (PROTECTED).
+// The entry itself counts, not only its contents: a symlink named .opencode is a single tracked
+// entry that OpenCode would follow.
+export const AGENT_CONFIG = /(^|\/)(opencode\.jsonc?|\.opencode|\.claude)(\/|$)/;
 
 // Merged SQL migrations are never edited or deleted; new ones may be added. The Go files in
 // migrations/ (the embed and its test) are ordinary code. A git pathspec, for `git diff`.
