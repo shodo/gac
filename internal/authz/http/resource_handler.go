@@ -71,8 +71,8 @@ func (h *ResourceHandler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/resources", h.create)
 	mux.HandleFunc("GET /api/v1/resources/{tenant}/{type}/{id}", h.get)
 	mux.HandleFunc("DELETE /api/v1/resources/{tenant}/{type}/{id}", h.delete)
-	mux.HandleFunc("/api/v1/resources", h.methodNotAllowed(listPathMethods))
-	mux.HandleFunc("/api/v1/resources/{tenant}/{type}/{id}", h.methodNotAllowed(resourcePathMethods))
+	mux.HandleFunc("/api/v1/resources", methodNotAllowed(h.logger, listPathMethods))
+	mux.HandleFunc("/api/v1/resources/{tenant}/{type}/{id}", methodNotAllowed(h.logger, resourcePathMethods))
 	mux.HandleFunc("/api/v1/", h.notFound)
 }
 
@@ -107,10 +107,10 @@ func (h *ResourceHandler) get(w http.ResponseWriter, r *http.Request) {
 		ID:     r.PathValue("id"),
 	})
 	if err != nil {
-		h.writeError(w, r, err)
+		writeError(h.logger, w, r, err)
 		return
 	}
-	h.writeJSON(w, http.StatusOK, resourceBodyFrom(resource))
+	writeJSON(h.logger, w, http.StatusOK, resourceBodyFrom(resource))
 }
 
 func (h *ResourceHandler) list(w http.ResponseWriter, r *http.Request) {
@@ -120,7 +120,7 @@ func (h *ResourceHandler) list(w http.ResponseWriter, r *http.Request) {
 		PageSize: queryValue(query, pageSizeQueryParam),
 	})
 	if err != nil {
-		h.writeError(w, r, err)
+		writeError(h.logger, w, r, err)
 		return
 	}
 	body := resourceListBody{
@@ -132,7 +132,7 @@ func (h *ResourceHandler) list(w http.ResponseWriter, r *http.Request) {
 	for _, resource := range result.Resources {
 		body.Resources = append(body.Resources, resourceBodyFrom(resource))
 	}
-	h.writeJSON(w, http.StatusOK, body)
+	writeJSON(h.logger, w, http.StatusOK, body)
 }
 
 func (h *ResourceHandler) create(w http.ResponseWriter, r *http.Request) {
@@ -142,15 +142,15 @@ func (h *ResourceHandler) create(w http.ResponseWriter, r *http.Request) {
 
 	var body *createResourceBody
 	if err := decoder.Decode(&body); err != nil {
-		h.writeDecodeError(w, err)
+		writeDecodeError(h.logger, w, err)
 		return
 	}
 	if body == nil {
-		h.writeJSON(w, http.StatusBadRequest, errorBody{Error: invalidRequestBodyMsg})
+		writeJSON(h.logger, w, http.StatusBadRequest, errorBody{Error: invalidRequestBodyMsg})
 		return
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		h.writeDecodeError(w, err)
+		writeDecodeError(h.logger, w, err)
 		return
 	}
 
@@ -160,13 +160,13 @@ func (h *ResourceHandler) create(w http.ResponseWriter, r *http.Request) {
 		ID:     body.ID,
 	})
 	if err != nil {
-		h.writeError(w, r, err)
+		writeError(h.logger, w, r, err)
 		return
 	}
 	location := "/api/v1/resources/" + url.PathEscape(body.Tenant) + "/" +
 		url.PathEscape(body.Type) + "/" + url.PathEscape(body.ID)
 	w.Header().Set("Location", location)
-	h.writeJSON(w, http.StatusCreated, resourceBodyFrom(resource))
+	writeJSON(h.logger, w, http.StatusCreated, resourceBodyFrom(resource))
 }
 
 func (h *ResourceHandler) delete(w http.ResponseWriter, r *http.Request) {
@@ -176,49 +176,49 @@ func (h *ResourceHandler) delete(w http.ResponseWriter, r *http.Request) {
 		ID:     r.PathValue("id"),
 	})
 	if err != nil {
-		h.writeError(w, r, err)
+		writeError(h.logger, w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (h *ResourceHandler) writeDecodeError(w http.ResponseWriter, err error) {
+func writeDecodeError(logger *slog.Logger, w http.ResponseWriter, err error) {
 	var maxBytesErr *http.MaxBytesError
 	if errors.As(err, &maxBytesErr) {
-		h.writeJSON(w, http.StatusRequestEntityTooLarge, errorBody{Error: requestBodyTooLargeMsg})
+		writeJSON(logger, w, http.StatusRequestEntityTooLarge, errorBody{Error: requestBodyTooLargeMsg})
 		return
 	}
-	h.writeJSON(w, http.StatusBadRequest, errorBody{Error: invalidRequestBodyMsg})
+	writeJSON(logger, w, http.StatusBadRequest, errorBody{Error: invalidRequestBodyMsg})
 }
 
-func (h *ResourceHandler) methodNotAllowed(allow string) http.HandlerFunc {
+func methodNotAllowed(logger *slog.Logger, allow string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Allow", allow)
-		h.writeJSON(w, http.StatusMethodNotAllowed, errorBody{Error: methodNotAllowedMsg})
+		writeJSON(logger, w, http.StatusMethodNotAllowed, errorBody{Error: methodNotAllowedMsg})
 	}
 }
 
 func (h *ResourceHandler) notFound(w http.ResponseWriter, _ *http.Request) {
-	h.writeJSON(w, http.StatusNotFound, errorBody{Error: notFoundMsg})
+	writeJSON(h.logger, w, http.StatusNotFound, errorBody{Error: notFoundMsg})
 }
 
-func (h *ResourceHandler) writeError(w http.ResponseWriter, r *http.Request, err error) {
+func writeError(logger *slog.Logger, w http.ResponseWriter, r *http.Request, err error) {
 	var appErr *app.Error
 	if errors.As(err, &appErr) {
 		switch appErr.Kind() {
 		case app.KindInvalidInput:
-			h.writeJSON(w, http.StatusBadRequest, errorBody{Error: appErr.Message()})
+			writeJSON(logger, w, http.StatusBadRequest, errorBody{Error: appErr.Message()})
 			return
 		case app.KindNotFound:
-			h.writeJSON(w, http.StatusNotFound, errorBody{Error: appErr.Message()})
+			writeJSON(logger, w, http.StatusNotFound, errorBody{Error: appErr.Message()})
 			return
 		case app.KindAlreadyExists:
-			h.writeJSON(w, http.StatusConflict, errorBody{Error: appErr.Message()})
+			writeJSON(logger, w, http.StatusConflict, errorBody{Error: appErr.Message()})
 			return
 		}
 	}
-	h.logger.ErrorContext(r.Context(), "resource request failed", errorLogAttr, err)
-	h.writeJSON(w, http.StatusInternalServerError, errorBody{Error: internalErrorMsg})
+	logger.ErrorContext(r.Context(), "resource request failed", errorLogAttr, err)
+	writeJSON(logger, w, http.StatusInternalServerError, errorBody{Error: internalErrorMsg})
 }
 
 func queryValue(query url.Values, name string) *string {
@@ -239,10 +239,10 @@ func resourceBodyFrom(resource *domain.Resource) resourceBody {
 	}
 }
 
-func (h *ResourceHandler) writeJSON(w http.ResponseWriter, status int, body any) {
+func writeJSON(logger *slog.Logger, w http.ResponseWriter, status int, body any) {
 	payload, err := json.Marshal(body)
 	if err != nil {
-		h.logger.Error("encoding resource response", errorLogAttr, err)
+		logger.Error("encoding resource response", errorLogAttr, err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}

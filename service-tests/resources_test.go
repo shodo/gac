@@ -416,6 +416,10 @@ func TestDatabaseFailureIsReportedAsAnInternalError(t *testing.T) {
 		{"create", http.MethodPost, "/api/v1/resources",
 			`{"tenant":"acme","type":"document","id":"42"}`},
 		{"delete", http.MethodDelete, "/api/v1/resources/acme/document/42", ""},
+		{"get attributes", http.MethodGet,
+			"/api/v1/resources/acme/document/42/attributes", ""},
+		{"patch attributes", http.MethodPatch,
+			"/api/v1/resources/acme/document/42/attributes", `{"team":"A"}`},
 	}
 
 	for _, tc := range cases {

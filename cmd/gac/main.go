@@ -92,9 +92,22 @@ func serve(ctx context.Context, lookupEnv func(string) (string, bool), logger *s
 	if err != nil {
 		return err
 	}
+	resourceAttributesRepository, err := authzpostgres.NewResourceAttributesRepository(pool)
+	if err != nil {
+		return err
+	}
+	getResourceAttributes, err := authzapp.NewGetResourceAttributes(resourceAttributesRepository)
+	if err != nil {
+		return err
+	}
+	updateResourceAttributes, err := authzapp.NewUpdateResourceAttributes(resourceAttributesRepository)
+	if err != nil {
+		return err
+	}
 	mux := http.NewServeMux()
 	healthhttp.NewHandler(readiness, logger).Register(mux)
 	authzhttp.NewResourceHandler(getResource, listResources, addResource, deleteResource, logger).Register(mux)
+	authzhttp.NewResourceAttributesHandler(getResourceAttributes, updateResourceAttributes, logger).Register(mux)
 
 	listener, err := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(cfg.HTTPPort())))
 	if err != nil {
