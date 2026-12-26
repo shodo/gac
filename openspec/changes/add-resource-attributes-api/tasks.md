@@ -34,11 +34,10 @@ this change writes no domain, persistence or migration code. Tests are black-box
   attributes path is rejected", `GET` and `HEAD` reaching the getter, the `…/attributes/extra` path
   reaching the catch-all, and "Database failure is reported as an internal error" for `GET`; `make
   check` passes
-- [x] 2.3 Add the `PATCH` route with the Merge Patch decoding of design D3; verify with unit tests
+- [x] 2.3 Add the `PATCH` route with the patch body decoding of design D3; verify with unit tests
   for members reaching the updater in body order with raw values, `null` as `Remove`, duplicates
-  kept, "Malformed patch body is rejected" (one subtest per body; updater not called), "Body nested
-  too deep is rejected" (updater not called), "Deeply nested record value is an invalid value"
-  (design D3, Nesting), "Oversized patch body is rejected", "Patch body at the limit is accepted", the updater's errors mapped to
+  kept, "Malformed patch body is rejected" (one subtest per body; updater not called), a 100-level
+  record reaching the updater as raw text (design D3, Nesting), "Oversized patch body is rejected", "Patch body at the limit is accepted", the updater's errors mapped to
   `400` / `404` with their message and not logged, "Attribute requests without credentials
   succeed", and "Database failure is reported as an internal error" for `PATCH`; `make check`
   passes
@@ -50,8 +49,8 @@ this change writes no domain, persistence or migration code. Tests are black-box
   database-failure service test; `go vet -tags servicetest ./service-tests/...
   ./internal/authz/infra/...` passes
 - [x] 3.2 Add an "Attributes" part to the "Resource endpoints" section of `README.md`: both routes,
-  the value kinds and their JSON form, name rules, records nested at most 32 levels, no limit on attributes but a 1 MiB patch body,
-  Merge Patch with `null` to remove, atomicity, and
+  the value kinds and their JSON form, name rules, records nested at most 32 levels, no limit on attributes but a 64 KiB patch body,
+  values replaced as a whole and `null` to remove, atomicity, and
   the error bodies with their status codes; verify that the documented examples match the service
   tests' expectations
 

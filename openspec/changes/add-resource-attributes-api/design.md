@@ -61,7 +61,9 @@ func (uc *UpdateResourceAttributes) Execute(ctx context.Context, command UpdateR
   `NewAttributeName` (→ `KindInvalidInput` `invalid attribute name`), then for a set
   `ParseAttributeValue` (→ `KindInvalidInput` `invalid attribute value`); then
   `NewAttributeChanges` (a name twice → `invalid attribute name`). An invalid request never takes a
-  lock or opens a transaction.
+  lock or opens a transaction. When a patch breaks both rules, the first failure in this order is
+  answered; the spec allows either error, because both are `400` and change nothing, so clients
+  must not rely on the order.
 - Then `repository.Update(ctx, urn, func(a) error { … a.Apply(changes) … })`, keeping the
   aggregate the callback received to return it. Any error →
   `fmt.Errorf("updating attributes of %s: %w", urn, err)`: the domain has no limit on attributes,
@@ -109,8 +111,10 @@ func (h *ResourceAttributesHandler) Register(mux *http.ServeMux)
 
 `PATCH` → `h.update`:
 
-1. `r.Body = http.MaxBytesReader(w, r.Body, maxPatchBodyBytes)`, `maxPatchBodyBytes = 65536`.
-2. `dec := json.NewDecoder(r.Body)`; the first `dec.Token()` must be `json.Delim('{')`, otherwise
+1. A `Content-Length` above `maxPatchBodyBytes = 65536` answers `413` without reading the body.
+   Otherwise `http.MaxBytesReader(w, r.Body, maxPatchBodyBytes)` is read whole before decoding, so
+   that a body both too large and malformed always answers `413`, whatever its first bytes.
+2. `dec := json.NewDecoder(bytes.NewReader(payload))` on the bytes read; the first `dec.Token()` must be `json.Delim('{')`, otherwise
    (including `null`, `[`, a string, an empty body) the body is malformed.
 3. While `dec.More()`: the next token is the member name (a `string`), then
    `dec.Decode(&raw)` into a `json.RawMessage`; append
@@ -118,7 +122,7 @@ func (h *ResourceAttributesHandler) Register(mux *http.ServeMux)
    body order and duplicates are kept: rejecting them is the use case's job (`invalid attribute
    name`), and a `map` would silently keep the last one.
 4. The closing `}` token, then `dec.Token()` must return `io.EOF` (`{"team":"A"}{}` is malformed).
-5. Any decoding error → `writeDecodeError`: `413` for `*http.MaxBytesError`, otherwise
+5. Any reading or decoding error → `writeDecodeError`: `413` for `*http.MaxBytesError`, otherwise
    `400 invalid request body`. Neither is logged.
 6. `updater.Execute`; error → `writeError`; success → `200` with the attributes body.
 

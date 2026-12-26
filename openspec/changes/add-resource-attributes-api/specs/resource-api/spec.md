@@ -33,7 +33,8 @@ and `400 {"error":"invalid resource URN"}` when a decoded path part is not a val
   `{"error":"resource not found"}`
 
 #### Scenario: Invalid URN part on the attributes path is rejected
-- **WHEN** a client sends `GET /api/v1/resources/acme/my_doc/42/attributes`
+- **WHEN** a client sends `GET /api/v1/resources/acme/my_doc/42/attributes`, or `PATCH` on the same
+  path with the body `{"team":"A"}`
 - **THEN** gac answers `400` with the body `{"error":"invalid resource URN"}`
 
 #### Scenario: Recreated resource has no attributes
@@ -46,7 +47,8 @@ and `400 {"error":"invalid resource URN"}` when a decoded path part is not a val
 gac SHALL answer `PATCH /api/v1/resources/{tenant}/{type}/{id}/attributes`, whose body is a JSON
 object, by applying each member as a change: a value sets the attribute of that name, `null` removes
 it, absent names are left unchanged. It SHALL answer `200` with `Content-Type: application/json` and
-the attributes representation after the change. The request's `Content-Type` SHALL NOT be checked.
+the attributes representation after the change, and the same `404` and `400` errors as `GET` for an
+unknown resource and an invalid path part. The request's `Content-Type` SHALL NOT be checked.
 
 #### Scenario: Attributes are set and read back
 - **GIVEN** the resource `urn:gac:acme:document:42` is stored and has no attributes
@@ -111,7 +113,8 @@ by field with the stored one.
 gac SHALL answer `PATCH /api/v1/resources/{tenant}/{type}/{id}/attributes` with status `400` and
 the JSON body `{"error":"invalid attribute name"}` when a member name is not a valid attribute name
 or appears twice, and `{"error":"invalid attribute value"}` when a value is not a valid attribute
-value. No attribute SHALL change, and the body SHALL NOT echo the rejected name or value.
+value. When a patch breaks both rules, gac SHALL answer with either of the two errors. No attribute
+SHALL change, and the body SHALL NOT echo the rejected name or value.
 
 #### Scenario: One invalid change rejects the whole patch
 - **GIVEN** the resource `urn:gac:acme:document:42` has `team` `"A"`
